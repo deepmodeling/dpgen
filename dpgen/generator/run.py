@@ -3367,7 +3367,13 @@ def _read_model_devi_file(
     model_devi_merge_traj: bool = False,
 ):
     model_devi_file = os.path.join(task_path, "model_devi.out")
-    model_devi_bead_files = glob.glob(os.path.join(task_path, "model_devi[0-9]*.out"))
+    # Restrict bead discovery to exact numeric filenames (model_devi<digits>.out)
+    # so auxiliary files like model_devi_avgf.out or model_devi1_backup.out are ignored.
+    model_devi_bead_files = [
+        f
+        for f in glob.glob(os.path.join(task_path, "model_devi[0-9]*.out"))
+        if re.fullmatch(r"model_devi(\d+)\.out", os.path.basename(f))
+    ]
     if not os.path.isfile(model_devi_file) and not model_devi_bead_files:
         raise FileNotFoundError(
             f"No model deviation output found in {task_path!r}; expected "
