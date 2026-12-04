@@ -1,10 +1,18 @@
 """Shared dpdata-based first-principles post-processing."""
 
 import glob
+import json
 import os
 
 import dpdata
 import numpy as np
+
+from dpgen.util import (
+    extract_conditioning_arrays,
+    has_conditioning,
+    normalize_conditioning,
+    setup_conditioning,
+)
 
 _FP_CONFIG = {
     "pwscf": {"format": "qe/pw/scf", "source": "output", "type_map": True},
@@ -81,6 +89,12 @@ def post_fp_dpdata(work_path: str, jdata: dict) -> None:
     type_map = jdata["type_map"] if config.get("type_map") else None
     atom_pref_param = config.get("atom_pref_param")
     use_multi_systems = config.get("multi", jdata.get(config.get("multi_param"), False))
+    explicit_conditioning = (
+        normalize_conditioning(jdata) if jdata.get("conditioning") else None
+    )
+    use_conditioning = has_conditioning(explicit_conditioning)
+    if use_conditioning:
+        setup_conditioning(explicit_conditioning)
 
     for system_index, tasks in _group_fp_tasks(work_path).items():
         all_sys = None
@@ -112,6 +126,22 @@ def post_fp_dpdata(work_path: str, jdata: dict) -> None:
                 system.apply_type_map(jdata["type_map"])
             if atom_pref_param and jdata.get(atom_pref_param, False):
                 system.data["atom_pref"] = np.load(os.path.join(task, "atom_pref.npy"))
+            if use_conditioning:
+                job_json_path = os.path.join(task, "job.json")
+                if not os.path.exists(job_json_path):
+                    raise RuntimeError(
+                        f"job.json is missing for FP task {task} while conditioning is configured"
+                    )
+                with open(job_json_path) as fp:
+                    job_data = json.load(fp)
+                arrays = extract_conditioning_arrays(
+                    job_data,
+                    explicit_conditioning,
+                    system.get_natoms(),
+                    nframes=nframes,
+                )
+                system.data.update(arrays)
+                system.check_data()
 
             if all_sys is None:
                 all_sys = (

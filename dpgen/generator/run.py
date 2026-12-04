@@ -95,10 +95,14 @@ from dpgen.remote.decide_machine import convert_mdata
 from dpgen.util import (
     convert_training_data_to_hdf5,
     expand_sys_str,
+    extract_conditioning_arrays,
+    has_conditioning,
     load_file,
     normalize,
+    normalize_conditioning,
     sepline,
     set_directory,
+    setup_conditioning,
     setup_ele_temp,
 )
 
@@ -962,6 +966,31 @@ def make_train(iter_index, jdata, mdata):
         raise ValueError(f"Unsupported engine: {mlp_engine}")
 
 
+_normalize_conditioning = normalize_conditioning
+_extract_conditioning_arrays = extract_conditioning_arrays
+
+
+def _conditioning_dims(conditioning):
+    """Return total fparam and aparam widths."""
+    return tuple(
+        sum(item["dim"] for item in conditioning[location])
+        for location in ("fparam", "aparam")
+    )
+
+
+def _set_conditioning_params(jinput, conditioning) -> None:
+    """Apply generic conditioning widths to every model branch."""
+    fparam_dim, aparam_dim = _conditioning_dims(conditioning)
+    for model in _iter_model_components(jinput):
+        fitting_net = model.get("fitting_net")
+        if not isinstance(fitting_net, dict):
+            continue
+        if fparam_dim:
+            fitting_net["numb_fparam"] = fparam_dim
+        if aparam_dim:
+            fitting_net["numb_aparam"] = aparam_dim
+
+
 def _set_ele_temp_params(jinput, use_ele_temp) -> None:
     """Apply electron-temperature dimensions to every model section.
 
@@ -1007,6 +1036,7 @@ def _prepare_training_input(
     training_reuse_start_lr,
     training_reuse_start_pref_e,
     training_reuse_start_pref_f,
+    conditioning=None,
     training_reuse_decay_steps=None,
 ):
     """Inject DP-GEN data and per-iteration settings into one model config.
@@ -1066,7 +1096,10 @@ def _prepare_training_input(
         raise RuntimeError(
             "DP-GEN currently only supports for DeePMD-kit 1.x to 3.x version!"
         )
-    _set_ele_temp_params(jinput, use_ele_temp)
+    if conditioning is None:
+        _set_ele_temp_params(jinput, use_ele_temp)
+    else:
+        _set_conditioning_params(jinput, conditioning)
 
     if training_reuse_iter is not None and iter_index >= training_reuse_iter:
         training = jinput["training"]
@@ -1127,6 +1160,8 @@ def make_train_dp(iter_index, jdata, mdata):
     fp_task_min = jdata["fp_task_min"]
     model_devi_jobs = jdata["model_devi_jobs"]
     use_ele_temp = jdata.get("use_ele_temp", 0)
+    conditioning = _normalize_conditioning(jdata)
+    explicit_conditioning = bool(jdata.get("conditioning"))
     training_iter0_model = jdata.get("training_iter0_model_path", [])
     training_init_model = jdata.get("training_init_model", False)
     training_reuse_iter = jdata.get("training_reuse_iter")
@@ -1329,6 +1364,7 @@ def make_train_dp(iter_index, jdata, mdata):
             training_reuse_start_lr,
             training_reuse_start_pref_e,
             training_reuse_start_pref_f,
+            conditioning=conditioning if explicit_conditioning else None,
             training_reuse_decay_steps=training_reuse_decay_steps,
         )
         if ii == 0 and legacy_single:
@@ -1948,8 +1984,18 @@ def find_only_one_key(lmp_lines, key):
 
 
 def revise_lmp_input_model(
-    lmp_lines, task_model_list, trj_freq, deepmd_version="1", use_ele_temp=0, jdata=None
+    lmp_lines,
+    task_model_list,
+    trj_freq,
+    deepmd_version="1",
+    use_ele_temp=0,
+    jdata=None,
+    conditioning=None,
 ):
+    if has_conditioning(conditioning):
+        raise ValueError(
+            "generic conditioning is not supported with LAMMPS template (rev_mat) jobs"
+        )
     idx = find_only_one_key(lmp_lines, ["pair_style", "deepmd"])
     graph_list = " ".join(task_model_list)
 
@@ -2460,6 +2506,14 @@ def _make_model_devi_revmat(iter_index, jdata, mdata, conf_systems):
         raise RuntimeError("system index should be uniq")
 
     use_ele_temp = jdata.get("use_ele_temp", 0)
+    explicit_conditioning = (
+        _normalize_conditioning(jdata) if jdata.get("conditioning") else None
+    )
+    if has_conditioning(explicit_conditioning):
+        raise ValueError(
+            "generic conditioning is not supported with LAMMPS template (rev_mat) jobs"
+        )
+    conditioning = None
     mass_map = jdata["mass_map"]
     use_plm = jdata.get("model_devi_plumed", False)
     use_plm_path = jdata.get("model_devi_plumed_path", False)
@@ -2570,6 +2624,7 @@ def _make_model_devi_revmat(iter_index, jdata, mdata, conf_systems):
                                 deepmd_version=deepmd_version,
                                 use_ele_temp=use_ele_temp,
                                 jdata=jdata,
+                                conditioning=conditioning,
                             )
                             # Add D3 pair_coeff and neigh_modify support for templates
                             lmp_lines = revise_lmp_input_pair_coeff(lmp_lines, jdata)
@@ -2595,6 +2650,7 @@ def _make_model_devi_revmat(iter_index, jdata, mdata, conf_systems):
                                 deepmd_version=deepmd_version,
                                 use_ele_temp=use_ele_temp,
                                 jdata=jdata,
+                                conditioning=conditioning,
                             )
                             # Add D3 pair_coeff and neigh_modify support for templates
                             lmp_lines = revise_lmp_input_pair_coeff(lmp_lines, jdata)
@@ -2608,6 +2664,7 @@ def _make_model_devi_revmat(iter_index, jdata, mdata, conf_systems):
                         deepmd_version=deepmd_version,
                         use_ele_temp=use_ele_temp,
                         jdata=jdata,
+                        conditioning=conditioning,
                     )
 
                 # Add D3 pair_coeff and neigh_modify support for templates
@@ -2678,6 +2735,11 @@ def _make_model_devi_native(iter_index, jdata, mdata, conf_systems):
         raise RuntimeError("system index should be uniq")
 
     use_ele_temp = jdata.get("use_ele_temp", 0)
+    explicit_conditioning = (
+        _normalize_conditioning(jdata) if jdata.get("conditioning") else None
+    )
+    use_conditioning = has_conditioning(explicit_conditioning)
+    conditioning = explicit_conditioning if use_conditioning else None
     (
         model_devi_dt,
         model_devi_neidelay,
@@ -2703,7 +2765,17 @@ def _make_model_devi_native(iter_index, jdata, mdata, conf_systems):
         task_counter = 0
         for cc in ss:
             for tt_ in temps:
-                if use_ele_temp:
+                param_values = {}
+                if use_conditioning and isinstance(tt_, dict):
+                    tt = tt_.get("temperature", tt_.get("temp"))
+                    param_values = dict(tt_.get("params", {}))
+                    if tt is None:
+                        raise ValueError(
+                            "conditioning temperature entries need temperature"
+                        )
+                    te_f = None
+                    te_a = None
+                elif use_ele_temp:
                     if isinstance(tt_, list):
                         tt = tt_[0]
                         if use_ele_temp == 1:
@@ -2768,6 +2840,8 @@ def _make_model_devi_native(iter_index, jdata, mdata, conf_systems):
                         pka_e=pka_e,
                         ele_temp_f=te_f,
                         ele_temp_a=te_a,
+                        conditioning=conditioning,
+                        param_values=param_values,
                         nopbc=nopbc,
                         deepmd_version=deepmd_version,
                         nbeads=nbeads,
@@ -2780,6 +2854,8 @@ def _make_model_devi_native(iter_index, jdata, mdata, conf_systems):
                         job["ele_temp"] = te_f
                     if te_a is not None:
                         job["ele_temp"] = te_a
+                    if param_values:
+                        job["params"] = param_values
                     job["model_devi_dt"] = model_devi_dt
                     with open("job.json", "w") as _outfile:
                         json.dump(job, _outfile, indent=4)
@@ -5929,6 +6005,12 @@ def post_fp_vasp(iter_index, jdata, rfailed=None):
         model_devi_jobs = jdata["model_devi_jobs"]
         assert iter_index < len(model_devi_jobs)
     use_ele_temp = jdata.get("use_ele_temp", 0)
+    explicit_conditioning = (
+        _normalize_conditioning(jdata) if jdata.get("conditioning") else None
+    )
+    use_conditioning = has_conditioning(explicit_conditioning)
+    if use_conditioning:
+        setup_conditioning(explicit_conditioning)
 
     iter_name = make_iter_name(iter_index)
     work_path = os.path.join(iter_name, fp_name)
@@ -5968,9 +6050,23 @@ def post_fp_vasp(iter_index, jdata, rfailed=None):
                     _sys = dpdata.LabeledSystem()
                     dlog.info("Failed fp path: {}".format(oo.replace("OUTCAR", "")))
             if len(_sys) == 1:
-                # save ele_temp, if any
-                if os.path.exists(oo.replace("OUTCAR", "job.json")):
-                    with open(oo.replace("OUTCAR", "job.json")) as fp:
+                job_json_path = oo.replace("OUTCAR", "job.json")
+                if use_conditioning:
+                    if not os.path.exists(job_json_path):
+                        raise RuntimeError(
+                            f"job.json is missing for FP task {os.path.dirname(oo)} "
+                            "while conditioning is configured"
+                        )
+                    with open(job_json_path) as fp:
+                        job_data = json.load(fp)
+                    arrays = _extract_conditioning_arrays(
+                        job_data, explicit_conditioning, _sys.get_natoms()
+                    )
+                    _sys.data.update(arrays)
+                    _sys.check_data()
+                elif os.path.exists(job_json_path):
+                    # save ele_temp, if any
+                    with open(job_json_path) as fp:
                         job_data = json.load(fp)
                     if "ele_temp" in job_data:
                         assert use_ele_temp
@@ -6099,9 +6195,14 @@ def run_iter(param_file, machine_file):
 
     update_mass_map(jdata)
 
-    # set up electron temperature
+    # set up generic conditioning data types, or the legacy alias
     use_ele_temp = jdata.get("use_ele_temp", 0)
-    if use_ele_temp == 1:
+    explicit_conditioning = (
+        _normalize_conditioning(jdata) if jdata.get("conditioning") else None
+    )
+    if has_conditioning(explicit_conditioning):
+        setup_conditioning(explicit_conditioning)
+    elif use_ele_temp == 1:
         setup_ele_temp(False)
     elif use_ele_temp == 2:
         setup_ele_temp(True)
