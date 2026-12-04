@@ -13,6 +13,7 @@ import numpy as np
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 __package__ = "generator"
 import tempfile
+from unittest.mock import patch
 
 from .context import (
     machine_file,
@@ -49,7 +50,7 @@ def _comp_sys_files(sys0, sys1):
 def _comp_init_data(testCase, iter_idx, init_data_prefix, init_data_sys):
     for ii in init_data_sys:
         sys0 = os.path.join(init_data_prefix, ii)
-        sys1 = os.path.join("iter.%06d" % iter_idx, "00.train", "data.init", ii)
+        sys1 = os.path.join("iter.%06d" % iter_idx, "00.train", "data.init", ii)  # noqa: UP031
         testCase.assertTrue(
             _comp_sys_files(sys0, sys1),
             f"systems {sys0} {sys1} are not identical",
@@ -58,9 +59,9 @@ def _comp_init_data(testCase, iter_idx, init_data_prefix, init_data_sys):
 
 def _check_numb_models(testCase, iter_idx, numb_models):
     models = glob.glob(
-        os.path.join("iter.%06d" % iter_idx, "00.train", "[0-9][0-9][0-9]")
+        os.path.join("iter.%06d" % iter_idx, "00.train", "[0-9][0-9][0-9]")  # noqa: UP031
     )
-    testCase.assertTrue(len(models), numb_models)
+    testCase.assertEqual(len(models), numb_models)
 
 
 def _check_model_inputs(testCase, iter_idx, jdata):
@@ -80,16 +81,16 @@ def _check_model_inputs(testCase, iter_idx, jdata):
             init_batch_size.append(sys_batch_size[sys_idx])
     for kk in range(numb_models):
         with open(
-            os.path.join("iter.%06d" % iter_idx, "00.train", "%03d" % kk, train_param)
+            os.path.join("iter.%06d" % iter_idx, "00.train", "%03d" % kk, train_param)  # noqa: UP031  # noqa: UP031
         ) as fp:
             jdata0 = json.load(fp)
         # keys except 'systems', 'batch_size', 'seed' should be identical
         for ii in jdata0.keys():
             if ii == "systems":
-                for jj, kk in zip(jdata0[ii], init_data_sys):
+                for jj, kk in zip(jdata0[ii], init_data_sys, strict=True):
                     testCase.assertEqual(jj, kk)
             elif ii == "batch_size":
-                for jj, kk in zip(jdata0[ii], init_batch_size):
+                for jj, kk in zip(jdata0[ii], init_batch_size, strict=True):
                     testCase.assertEqual(jj, kk)
             elif ii == "seed":
                 pass
@@ -102,10 +103,10 @@ def _check_model_input_dict(
 ):
     for ii in input_dict.keys():
         if ii == "systems":
-            for jj, kk in zip(input_dict[ii], init_data_sys):
+            for jj, kk in zip(input_dict[ii], init_data_sys, strict=True):
                 testCase.assertEqual(jj, kk)
         elif ii == "batch_size":
-            for jj, kk in zip(input_dict[ii], init_batch_size):
+            for jj, kk in zip(input_dict[ii], init_batch_size, strict=True):
                 testCase.assertEqual(jj, kk)
         elif ii == "seed":
             # can be anything
@@ -136,7 +137,7 @@ def _check_model_inputs_v1(testCase, iter_idx, jdata, reuse=False):
             init_batch_size.append(sys_batch_size[sys_idx])
     for kk in range(numb_models):
         with open(
-            os.path.join("iter.%06d" % iter_idx, "00.train", "%03d" % kk, train_param)
+            os.path.join("iter.%06d" % iter_idx, "00.train", "%03d" % kk, train_param)  # noqa: UP031  # noqa: UP031
         ) as fp:
             jdata0 = json.load(fp)
         # keys except 'systems', 'batch_size', 'seed' should be identical
@@ -204,10 +205,12 @@ def _check_model_inputs_v1(testCase, iter_idx, jdata, reuse=False):
 def _make_fake_fp(iter_idx, sys_idx, nframes):
     for ii in range(nframes):
         dirname = os.path.join(
-            "iter.%06d" % iter_idx, "02.fp", "task.%03d.%06d" % (sys_idx, ii)
+            "iter.%06d" % iter_idx,  # noqa: UP031
+            "02.fp",
+            "task.%03d.%06d" % (sys_idx, ii),  # noqa: UP031
         )
         os.makedirs(dirname, exist_ok=True)
-    dirname = os.path.join("iter.%06d" % iter_idx, "02.fp", "data.%03d" % sys_idx)
+    dirname = os.path.join("iter.%06d" % iter_idx, "02.fp", "data.%03d" % sys_idx)  # noqa: UP031  # noqa: UP031
     os.makedirs(dirname, exist_ok=True)
     tmp_sys = dpdata.LabeledSystem("out_data_post_fp_vasp/02.fp/task.000.000000/OUTCAR")
     tmp_sys1 = tmp_sys.sub_system([0])
@@ -219,10 +222,10 @@ def _make_fake_fp(iter_idx, sys_idx, nframes):
 
 def _check_pb_link(testCase, iter_idx, numb_models):
     pwd = os.getcwd()
-    os.chdir(os.path.join("iter.%06d" % iter_idx, "00.train"))
+    os.chdir(os.path.join("iter.%06d" % iter_idx, "00.train"))  # noqa: UP031
     for ii in range(numb_models):
-        lnk = os.readlink("graph.%03d.pb" % ii)
-        testCase.assertEqual(lnk, os.path.join("%03d" % ii, "frozen_model.pb"))
+        lnk = os.readlink("graph.%03d.pb" % ii)  # noqa: UP031
+        testCase.assertEqual(lnk, os.path.join("%03d" % ii, "frozen_model.pb"))  # noqa: UP031
     os.chdir(pwd)
 
 
@@ -414,7 +417,7 @@ class TestMakeTrain(unittest.TestCase):
         )
         # check models inputs
         with open(
-            os.path.join("iter.%06d" % 1, "00.train", "%03d" % 0, "input.json")
+            os.path.join("iter.%06d" % 1, "00.train", "%03d" % 0, "input.json")  # noqa: UP031  # noqa: UP031
         ) as fp:
             jdata0 = json.load(fp)
         self.assertEqual(
@@ -484,7 +487,7 @@ class TestMakeTrain(unittest.TestCase):
         )
         # check models inputs
         with open(
-            os.path.join("iter.%06d" % 1, "00.train", "%03d" % 0, "input.json")
+            os.path.join("iter.%06d" % 1, "00.train", "%03d" % 0, "input.json")  # noqa: UP031  # noqa: UP031
         ) as fp:
             jdata0 = json.load(fp)
         self.assertEqual(
@@ -543,7 +546,11 @@ class TestMakeTrain(unittest.TestCase):
             self.assertTrue(
                 os.path.isfile(
                     os.path.join(
-                        "iter.000000", "00.train", "%03d" % ii, "old", "init.pb"
+                        "iter.000000",
+                        "00.train",
+                        "%03d" % ii,  # noqa: UP031
+                        "old",
+                        "init.pb",
                     )
                 )
             )
@@ -574,6 +581,71 @@ class TestMakeTrain(unittest.TestCase):
         # remove testing dirs
         shutil.rmtree("iter.000000")
 
+    def test_model_type_map_is_not_overwritten(self):
+        """Keep explicit model maps for TensorFlow training inputs."""
+        for param_name, machine_name in (
+            (param_file_v1, machine_file_v1),
+            (param_file, machine_file),
+        ):
+            if os.path.isdir("iter.000000"):
+                shutil.rmtree("iter.000000")
+            with open(param_name) as fp:
+                jdata = json.load(fp)
+            jdata["default_training_param"]["model"]["type_map"] = ["Al", "Mg"]
+            with open(machine_name) as fp:
+                mdata = json.load(fp)
+            make_train(0, jdata, mdata)
+            input_path = os.path.join("iter.000000", "00.train", "000", "input.json")
+            with open(input_path) as fp:
+                model_input = json.load(fp)
+            self.assertEqual(model_input["model"]["type_map"], ["Al", "Mg"])
+            shutil.rmtree("iter.000000")
+
+            with open(param_name) as fp:
+                jdata = json.load(fp)
+            jdata["default_training_param"]["model"].pop("type_map", None)
+            make_train(0, jdata, mdata)
+            input_path = os.path.join("iter.000000", "00.train", "000", "input.json")
+            with open(input_path) as fp:
+                model_input = json.load(fp)
+            self.assertEqual(model_input["model"]["type_map"], jdata["type_map"])
+            shutil.rmtree("iter.000000")
+
+    def test_pytorch_3_uses_top_level_type_map_as_fallback(self):
+        """DeePMD-kit 3.x PyTorch needs a model type_map to train."""
+
+        def copy_directory(source, target):
+            shutil.copytree(source, target)
+
+        for model_type_map in (None, ["Al", "Mg"]):
+            with self.subTest(model_type_map=model_type_map):
+                if os.path.isdir("iter.000000"):
+                    shutil.rmtree("iter.000000")
+                with open(param_file) as fp:
+                    jdata = json.load(fp)
+                jdata["train_backend"] = "pytorch"
+                if model_type_map is None:
+                    jdata["default_training_param"]["model"].pop("type_map", None)
+                else:
+                    jdata["default_training_param"]["model"]["type_map"] = (
+                        model_type_map
+                    )
+
+                with patch(
+                    "dpgen.generator.run.os.symlink", side_effect=copy_directory
+                ):
+                    make_train(0, jdata, {"deepmd_version": "3.0"})
+                input_path = os.path.join(
+                    "iter.000000", "00.train", "000", "input.json"
+                )
+                with open(input_path) as fp:
+                    model_input = json.load(fp)
+                self.assertEqual(
+                    model_input["model"]["type_map"],
+                    jdata["type_map"] if model_type_map is None else model_type_map,
+                )
+                shutil.rmtree("iter.000000")
+
     def test_training_init_frozen_model(self):
         """Test `training_init_frozen_model`."""
         with open(param_file_v1) as fp:
@@ -594,7 +666,11 @@ class TestMakeTrain(unittest.TestCase):
             self.assertTrue(
                 os.path.isfile(
                     os.path.join(
-                        "iter.000000", "00.train", "%03d" % ii, "old", "init.pb"
+                        "iter.000000",
+                        "00.train",
+                        "%03d" % ii,  # noqa: UP031
+                        "old",
+                        "init.pb",
                     )
                 )
             )

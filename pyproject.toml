@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61", "setuptools_scm[toml]>=7"]
+requires = ["setuptools>=77.0.3", "setuptools_scm[toml]>=7"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -10,16 +10,15 @@ authors = [
   {name = "DeepModeling"},
   {name = "Han Wang", email = "wang_han@iapcm.ac.cn"},
 ]
-license = {file = "LICENSE"}
+license = "LGPL-3.0-or-later"
+license-files = ["LICENSE"]
 classifiers = [
-    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
-    "License :: OSI Approved :: GNU Lesser General Public License v3 (LGPLv3)",
 ]
 dependencies = [
     'numpy>=1.14.3',
-    'dpdata>=0.2.17',
+    'dpdata>=0.2.23',
     'cp2kdata>=0.6.6',
     'pymatgen>=2022.11.1',
     'ase',
@@ -33,10 +32,11 @@ dependencies = [
     'dargs>=0.4.0',
     'h5py',
     'pymatgen-analysis-defects',
-    'openbabel-wheel',
+    'openbabel-wheel>=3.1.1.22; python_version < "3.10"',
+    'openbabel>=3.2.0; python_version >= "3.10"',
     'packaging',
 ]
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 readme = "README.md"
 keywords = ["deep potential generator", "active learning", "deepmd-kit"]
 
@@ -64,10 +64,7 @@ dpgen = "dpgen.main:main"
 test = [
     "dpgui",
     "coverage",
-    "pymatgen-analysis-defects<2023.08.22",
-    # https://github.com/materialsproject/pymatgen/issues/3882
-    # https://github.com/kuelumbus/rdkit-pypi/issues/102
-    "numpy<2",
+    "pymatgen-analysis-defects>=2024.10.22;python_version>='3.10'",
 ]
 gui = [
     "dpgui",
@@ -82,13 +79,15 @@ write_to = "dpgen/_version.py"
 [tool.isort]
 profile = "black"
 
-[tool.ruff]
+[tool.ruff.lint]
 select = [
     "I", # isort
     "E", # errors
     "F", # pyflakes
     "D", # pydocstyle
     "UP", # pyupgrade
+    "B905", # zip-without-explicit-strict
+    "TID253", # banned-module-level-imports
 ]
 ignore = [
     "E501", # line too long
@@ -110,7 +109,14 @@ ignore = [
     "D401", # TODO: first line should be in imperative mood
     "D404", # TODO: first word of the docstring should not be This
 ]
-ignore-init-module-imports = true
 
-[tool.ruff.pydocstyle]
+[tool.ruff.lint.flake8-tidy-imports]
+banned-module-level-imports = [
+    "pymatgen",
+]
+
+[tool.ruff.lint.extend-per-file-ignores]
+"tests/**" = ["TID253"]
+
+[tool.ruff.lint.pydocstyle]
 convention = "numpy"

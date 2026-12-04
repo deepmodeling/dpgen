@@ -98,7 +98,7 @@ def run_reaxff(jdata, mdata, log_file="reaxff_log"):
         [trj_path],
         outlog=log_file,
         errlog=log_file,
-        api_version=mdata.get("api_version", "0.9"),
+        api_version=mdata.get("api_version", "1.0"),
     )
 
 
@@ -146,7 +146,7 @@ def run_build_dataset(jdata, mdata, log_file="build_log"):
         [f"dataset_{dataset_name}_gjf"],
         outlog=log_file,
         errlog=log_file,
-        api_version=mdata.get("api_version", "0.9"),
+        api_version=mdata.get("api_version", "1.0"),
     )
 
 
@@ -191,7 +191,7 @@ def run_fp(jdata, mdata, log_file="output", forward_common_files=[]):
         [log_file],
         outlog=log_file,
         errlog=log_file,
-        api_version=mdata.get("api_version", "0.9"),
+        api_version=mdata.get("api_version", "1.0"),
     )
 
 
@@ -222,7 +222,7 @@ def gen_init_reaction(args):
         with open(record) as frec:
             for line in frec:
                 iter_rec = int(line.strip())
-        dlog.info("continue from task %02d" % iter_rec)
+        dlog.info("continue from task %02d" % iter_rec)  # noqa: UP031
     for ii in range(numb_task):
         sepline(str(ii), "-")
         if ii <= iter_rec:

@@ -1,0 +1,52 @@
+{
+    "api_version": "1.0",
+    "deepmd_version": "2.0",
+    "train": {
+        "command": "dp",
+        "machine": {
+            "batch_type": "Shell",
+            "context_type": "LazyLocalContext",
+            "local_root": "./",
+            "remote_root": "./"
+        },
+        "resources": {
+            "batch_type": "Shell",
+            "number_node": 1,
+            "cpu_per_node": 1,
+            "gpu_per_node": 0,
+            "group_size": 1
+        }
+    },
+    "model_devi": {
+        "command": "dp",
+        "machine": {
+            "batch_type": "Shell",
+            "context_type": "LazyLocalContext",
+            "local_root": "./",
+            "remote_root": "./"
+        },
+        "resources": {
+            "batch_type": "Shell",
+            "number_node": 1,
+            "cpu_per_node": 1,
+            "gpu_per_node": 0,
+            "group_size": 1
+        }
+    },
+    "fp": {
+        "command": "true",
+        "machine": {
+            "batch_type": "Shell",
+            "context_type": "LazyLocalContext",
+            "local_root": "./",
+            "remote_root": "./"
+        },
+        "resources": {
+            "batch_type": "Shell",
+            "number_node": 1,
+            "cpu_per_node": 1,
+            "gpu_per_node": 0,
+            "group_size": 1
+        }
+    }
+}

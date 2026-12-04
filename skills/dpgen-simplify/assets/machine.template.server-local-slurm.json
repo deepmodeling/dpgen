@@ -1,0 +1,61 @@
+{
+    "api_version": "1.0",
+    "deepmd_version": "2.0",
+    "train": {
+        "command": "dp",
+        "machine": {
+            "batch_type": "Slurm",
+            "context_type": "LocalContext",
+            "local_root": "./",
+            "remote_root": "./"
+        },
+        "resources": {
+            "batch_type": "Slurm",
+            "number_node": 1,
+            "cpu_per_node": 1,
+            "gpu_per_node": 0,
+            "queue_name": "",
+            "group_size": 1,
+            "custom_flags": [],
+            "source_list": []
+        }
+    },
+    "model_devi": {
+        "command": "dp",
+        "machine": {
+            "batch_type": "Slurm",
+            "context_type": "LocalContext",
+            "local_root": "./",
+            "remote_root": "./"
+        },
+        "resources": {
+            "batch_type": "Slurm",
+            "number_node": 1,
+            "cpu_per_node": 1,
+            "gpu_per_node": 0,
+            "queue_name": "",
+            "group_size": 1,
+            "custom_flags": [],
+            "source_list": []
+        }
+    },
+    "fp": {
+        "command": "true",
+        "machine": {
+            "batch_type": "Slurm",
+            "context_type": "LocalContext",
+            "local_root": "./",
+            "remote_root": "./"
+        },
+        "resources": {
+            "batch_type": "Slurm",
+            "number_node": 1,
+            "cpu_per_node": 1,
+            "gpu_per_node": 0,
+            "queue_name": "",
+            "group_size": 1,
+            "custom_flags": [],
+            "source_list": []
+        }
+    }
+}

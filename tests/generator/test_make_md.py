@@ -6,11 +6,16 @@ import re
 import shutil
 import sys
 import unittest
+from unittest.mock import patch
 
 import dpdata
 import numpy as np
 
-from dpgen.generator.run import _read_model_devi_file, parse_cur_job_sys_revmat
+from dpgen.generator.run import (
+    _read_model_devi_file,
+    parse_cur_job_sys_revmat,
+    revise_lmp_input_pair_coeff,
+)
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 __package__ = "generator"
@@ -37,23 +42,24 @@ from .context import (
 
 
 def _make_fake_models(idx, numb_models):
-    train_dir = os.path.join("iter.%06d" % idx, "00.train")
+    train_dir = os.path.join("iter.%06d" % idx, "00.train")  # noqa: UP031
     os.makedirs(train_dir, exist_ok=True)
     pwd = os.getcwd()
     os.chdir(train_dir)
     for ii in range(numb_models):
-        os.makedirs("%03d" % ii, exist_ok=True)
-        with open(os.path.join("%03d" % ii, "forzen_model.pb"), "w") as fp:
+        os.makedirs("%03d" % ii, exist_ok=True)  # noqa: UP031
+        with open(os.path.join("%03d" % ii, "forzen_model.pb"), "w") as fp:  # noqa: UP031
             fp.write(str(ii))
-        if not os.path.isfile("graph.%03d.pb" % ii):
+        if not os.path.isfile("graph.%03d.pb" % ii):  # noqa: UP031
             os.symlink(
-                os.path.join("%03d" % ii, "forzen_model.pb"), "graph.%03d.pb" % ii
+                os.path.join("%03d" % ii, "forzen_model.pb"),  # noqa: UP031
+                "graph.%03d.pb" % ii,  # noqa: UP031  # noqa: UP031
             )
     os.chdir(pwd)
 
 
 def _check_confs(testCase, idx, jdata):
-    md_dir = os.path.join("iter.%06d" % idx, "01.model_devi")
+    md_dir = os.path.join("iter.%06d" % idx, "01.model_devi")  # noqa: UP031
     tasks = glob.glob(os.path.join(md_dir, "task.*"))
     tasks.sort()
     cur_job = jdata["model_devi_jobs"][idx]
@@ -81,18 +87,18 @@ def _check_confs(testCase, idx, jdata):
 
 
 def _check_pb(testCase, idx):
-    md_dir = os.path.join("iter.%06d" % idx, "01.model_devi")
-    tr_dir = os.path.join("iter.%06d" % idx, "00.train")
+    md_dir = os.path.join("iter.%06d" % idx, "01.model_devi")  # noqa: UP031
+    tr_dir = os.path.join("iter.%06d" % idx, "00.train")  # noqa: UP031
     md_pb = glob.glob(os.path.join(md_dir, "grapb*pb"))
     tr_pb = glob.glob(os.path.join(tr_dir, "grapb*pb"))
     md_pb.sort()
     tr_pb.sort()
-    for ii, jj in zip(md_pb, tr_pb):
+    for ii, jj in zip(md_pb, tr_pb, strict=True):
         my_file_cmp(testCase, ii, jj)
 
 
 def _check_traj_dir(testCase, idx):
-    md_dir = os.path.join("iter.%06d" % idx, "01.model_devi")
+    md_dir = os.path.join("iter.%06d" % idx, "01.model_devi")  # noqa: UP031
     tasks = glob.glob(os.path.join(md_dir, "task.*"))
     tasks.sort()
     for ii in tasks:
@@ -110,7 +116,7 @@ def _get_lammps_pt(lmp_input):
 
 
 def _check_pt(testCase, idx, jdata):
-    md_dir = os.path.join("iter.%06d" % idx, "01.model_devi")
+    md_dir = os.path.join("iter.%06d" % idx, "01.model_devi")  # noqa: UP031
     tasks = glob.glob(os.path.join(md_dir, "task.*"))
     tasks.sort()
     cur_job = jdata["model_devi_jobs"][idx]
@@ -132,7 +138,7 @@ def _check_pt(testCase, idx, jdata):
         for ss in ii:
             for tt in temps:
                 for pp in press:
-                    task_dir = os.path.join(md_dir, "task.%03d.%06d" % (sidx, count))
+                    task_dir = os.path.join(md_dir, "task.%03d.%06d" % (sidx, count))  # noqa: UP031
                     lt, lp = _get_lammps_pt(os.path.join(task_dir, "input.lammps"))
                     testCase.assertAlmostEqual(lt, tt)
                     testCase.assertAlmostEqual(lp, pp)
@@ -160,6 +166,48 @@ class TestMakeModelDevi(unittest.TestCase):
         _check_traj_dir(self, 0)
         _check_pt(self, 0, jdata)
         # shutil.rmtree('iter.000000')
+
+    def test_make_model_devi_default_pt2_atom_map(self):
+        test_dir = os.path.dirname(__file__)
+        with open(os.path.join(test_dir, param_file)) as fp:
+            jdata = json.load(fp)
+        with open(os.path.join(test_dir, machine_file)) as fp:
+            mdata = json.load(fp)
+        jdata["train_backend"] = "pytorch-exportable"
+        jdata["sys_configs_prefix"] = test_dir
+        jdata["sys_configs"] = [
+            ["data/al.fcc.02x02x02/01.scale_pert/sys-0032/scale*/000001/POSCAR"]
+        ]
+        jdata["model_devi_jobs"][0]["sys_idx"] = [0]
+        jdata["model_devi_jobs"][0]["temps"] = [50]
+        jdata["model_devi_jobs"][0]["press"] = [1.0]
+        jdata.pop("model_format", None)
+
+        train_dir = os.path.join("iter.000000", "00.train")
+        os.makedirs(train_dir, exist_ok=True)
+        for model_index in range(jdata["numb_models"]):
+            with open(
+                os.path.join(train_dir, f"graph.{model_index:03d}.pt2"), "w"
+            ) as fp:
+                fp.write("model")
+
+        def copy_link(source, target):
+            if not os.path.isabs(source):
+                source = os.path.join(os.path.dirname(target), source)
+            shutil.copyfile(os.path.normpath(source), target)
+
+        with patch("dpgen.generator.run.os.symlink", side_effect=copy_link):
+            make_model_devi(0, jdata, mdata)
+
+        task = sorted(glob.glob("iter.000000/01.model_devi/task.*"))[0]
+        with open(os.path.join(task, "input.lammps")) as fp:
+            lammps_input = fp.read()
+        self.assertEqual(lammps_input.count("atom_modify        map yes"), 1)
+        self.assertLess(
+            lammps_input.index("atom_modify        map yes"),
+            lammps_input.index("read_data"),
+        )
+        self.assertIn("pair_coeff      * * Mg Al\n", lammps_input)
 
     def test_make_model_devi_pimd(self):
         if os.path.isdir("iter.000000"):
@@ -279,7 +327,7 @@ class TestMakeModelDevi(unittest.TestCase):
         os.makedirs(os.path.join(path, "traj"), exist_ok=True)
         for i in range(4):
             for j in range(0, 5, 2):
-                with open(os.path.join(path, f"traj/{j}.lammpstrj{i+1}"), "a") as fp:
+                with open(os.path.join(path, f"traj/{j}.lammpstrj{i + 1}"), "a") as fp:
                     fp.write(f"{i} {j}\n")
         model_devi_array = np.zeros([3, 7])
         model_devi_array[:, 0] = np.array([0, 2, 4])
@@ -290,7 +338,7 @@ class TestMakeModelDevi(unittest.TestCase):
             model_devi_array[:, 4] = 0.1 * (i + 1) * np.arange(1, 4)
             model_devi_total_array[i * 3 : (i + 1) * 3, 4] = model_devi_array[:, 4]
             np.savetxt(
-                os.path.join(path, f"model_devi{i+1}.out"),
+                os.path.join(path, f"model_devi{i + 1}.out"),
                 model_devi_array,
                 fmt="%.12e",
             )
@@ -310,6 +358,25 @@ class TestMakeModelDevi(unittest.TestCase):
             self.assertTrue(
                 os.path.isfile(os.path.join(path, f"traj/{istep}.lammpstrj"))
             )
+
+    def test_read_model_devi_file_keeps_last_row_per_timestep(self):
+        """Intermediate model evaluations must not select stale structures."""
+        with tempfile.TemporaryDirectory() as task_path:
+            model_devi = np.array(
+                [
+                    [0, 0.01, 0, 0, 0.02, 0, 0],
+                    [10, 0.03, 0, 0, 0.04, 0, 0],
+                    [10, 0.05, 0, 0, 0.06, 0, 0],
+                    [20, 0.07, 0, 0, 0.08, 0, 0],
+                    [20, 0.09, 0, 0, 0.10, 0, 0],
+                    [20, 0.11, 0, 0, 0.12, 0, 0],
+                ]
+            )
+            np.savetxt(os.path.join(task_path, "model_devi.out"), model_devi)
+
+            result = _read_model_devi_file(task_path)
+
+        np.testing.assert_array_equal(result, model_devi[[0, 2, 5]])
 
 
 class TestMakeModelDeviRevMat(unittest.TestCase):
@@ -362,7 +429,7 @@ class TestMakeModelDeviRevMat(unittest.TestCase):
         _check_confs(self, 0, jdata)
         _check_traj_dir(self, 0)
         # check the first task
-        md_dir = os.path.join("iter.%06d" % 0, "01.model_devi")
+        md_dir = os.path.join("iter.%06d" % 0, "01.model_devi")  # noqa: UP031
         tasks = glob.glob(os.path.join(md_dir, "task.*"))
         tasks.sort()
         # each system contains 2 frames
@@ -486,7 +553,7 @@ class TestMakeModelDeviRevMat(unittest.TestCase):
         _check_confs(self, 0, jdata)
         _check_traj_dir(self, 0)
         # check the first task
-        md_dir = os.path.join("iter.%06d" % 0, "01.model_devi")
+        md_dir = os.path.join("iter.%06d" % 0, "01.model_devi")  # noqa: UP031
         tasks = glob.glob(os.path.join(md_dir, "task.*"))
         # 4 accounts for 2 systems each with 2 frames
         self.assertEqual(len(tasks), (4))
@@ -513,6 +580,67 @@ class TestMakeModelDeviRevMat(unittest.TestCase):
                         " ".join(ii.split()),
                     )
         os.chdir(cwd_)
+
+    def test_default_pt2_template_with_atom_map(self):
+        test_dir = os.path.dirname(__file__)
+        with open(os.path.join(test_dir, "lmp", "input.lammps")) as fp:
+            template = fp.read()
+        template = template.replace(
+            "read_data       conf.lmp",
+            "atom_modify     map yes\nread_data       conf.lmp",
+        )
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".lammps", dir=".", delete=False
+        ) as fp:
+            fp.write(template)
+            template_path = os.path.abspath(fp.name)
+        self.addCleanup(os.remove, template_path)
+
+        jdata = {
+            "type_map": ["Mg", "Al"],
+            "mass_map": [24, 27],
+            "init_data_prefix": "data",
+            "init_data_sys": ["deepmd"],
+            "init_batch_size": [16],
+            "sys_configs_prefix": test_dir,
+            "sys_configs": [
+                ["data/al.fcc.02x02x02/01.scale_pert/sys-0032/scale*/000001/POSCAR"]
+            ],
+            "numb_models": 1,
+            "shuffle_poscar": False,
+            "model_devi_f_trust_lo": 0.050,
+            "model_devi_f_trust_hi": 0.150,
+            "train_backend": "pytorch-exportable",
+            "model_devi_jobs": [
+                {
+                    "sys_idx": [0],
+                    "traj_freq": 10,
+                    "template": {"lmp": template_path},
+                }
+            ],
+        }
+        train_path = os.path.join("iter.000000", "00.train")
+        os.makedirs(train_path, exist_ok=True)
+        with open(os.path.join(train_path, "graph.000.pt2"), "w") as fp:
+            fp.write("model")
+
+        def copy_link(source, target):
+            if not os.path.isabs(source):
+                source = os.path.join(os.path.dirname(target), source)
+            shutil.copyfile(os.path.normpath(source), target)
+
+        with patch("dpgen.generator.run.os.symlink", side_effect=copy_link):
+            make_model_devi(0, jdata, {"deepmd_version": "3.2"})
+        task = sorted(glob.glob("iter.000000/01.model_devi/task.*"))[0]
+        with open(os.path.join(task, "input.lammps")) as fp:
+            lines = fp.readlines()
+        atom_map_index = next(
+            index for index, line in enumerate(lines) if "atom_modify" in line
+        )
+        read_data_index = next(
+            index for index, line in enumerate(lines) if "read_data" in line
+        )
+        self.assertLess(atom_map_index, read_data_index)
 
 
 class TestParseCurJobRevMat(unittest.TestCase):
@@ -579,6 +707,128 @@ class TestParseCurJobSysRevMat(unittest.TestCase):
 
 
 class MakeModelDeviByReviseMatrix(unittest.TestCase):
+    def test_revise_lmp_input_pair_coeff_adds_type_map(self):
+        jdata = {"type_map": ["C", "Cl", "H", "O"]}
+        cases = (
+            ("pair_coeff\n", "pair_coeff      * * C Cl H O\n"),
+            ("pair_coeff * *\n", "pair_coeff      * * C Cl H O\n"),
+            (
+                "pair_coeff * * deepmd\n",
+                "pair_coeff      * * deepmd C Cl H O\n",
+            ),
+        )
+
+        for pair_coeff, expected in cases:
+            with self.subTest(pair_coeff=pair_coeff):
+                lines = ["pair_style deepmd graph.pb\n", pair_coeff]
+                result = revise_lmp_input_pair_coeff(lines, jdata)
+                self.assertEqual(result[1], expected)
+
+    def test_revise_lmp_input_pair_coeff_preserves_explicit_mapping(self):
+        jdata = {"type_map": ["C", "Cl", "H", "O"]}
+        cases = (
+            "pair_coeff * * H O\n",
+            "pair_coeff * * deepmd H O\n",
+        )
+
+        for pair_coeff in cases:
+            with self.subTest(pair_coeff=pair_coeff):
+                lines = ["pair_style deepmd graph.pb\n", pair_coeff]
+                result = revise_lmp_input_pair_coeff(lines, jdata)
+                self.assertEqual(result[1], pair_coeff)
+
+    def test_revise_lmp_input_pair_coeff_selects_deepmd_in_hybrid(self):
+        jdata = {"type_map": ["C", "Cl", "H", "O"]}
+        lines = [
+            "pair_style hybrid/overlay deepmd graph.pb zero 10.0\n",
+            "pair_coeff * * zero 10.0\n",
+            "pair_coeff * * deepmd\n",
+        ]
+
+        result = revise_lmp_input_pair_coeff(lines, jdata)
+
+        self.assertEqual(result[1], "pair_coeff * * zero 10.0\n")
+        self.assertEqual(result[2], "pair_coeff      * * deepmd C Cl H O\n")
+
+    def test_revise_lmp_input_pair_coeff_ignores_other_pair_styles(self):
+        """Only the DeepMD stage receives the configured element mapping."""
+        jdata = {"type_map": ["C", "Cl", "H", "O"]}
+        prefix = [
+            "pair_style soft 1.0\n",
+            "pair_coeff * * 10.0\n",
+            "run 100\n",
+        ]
+        suffix = ["pair_style zero 10.0\n", "pair_coeff * *\n"]
+        for coeff_lines in ([], ["pair_coeff * *\n"]):
+            with self.subTest(coeff_lines=coeff_lines):
+                lines = prefix + ["pair_style deepmd graph.pb\n"] + coeff_lines + suffix
+                expected = (
+                    prefix
+                    + [
+                        "pair_style deepmd graph.pb\n",
+                        "pair_coeff      * * C Cl H O\n",
+                    ]
+                    + suffix
+                )
+
+                result = revise_lmp_input_pair_coeff(lines, jdata)
+                self.assertEqual(result, expected)
+                self.assertEqual(revise_lmp_input_pair_coeff(result, jdata), expected)
+
+    def test_revise_lmp_input_pair_coeff_d3_stays_in_deepmd_stage(self):
+        """D3 coefficients from other stages neither suppress nor receive edits."""
+        jdata = {
+            "type_map": ["C", "Cl", "H", "O"],
+            "lmp_d3": {"enable": True},
+        }
+        other_stage = [
+            "pair_style hybrid/overlay zero 10.0 dispersion/d3 zero pbe 10 10\n",
+            "pair_coeff * * zero\n",
+            "pair_coeff * * dispersion/d3 H O C Cl\n",
+            "run 100\n",
+        ]
+        deepmd_style = (
+            "pair_style hybrid/overlay deepmd graph.pt2 dispersion/d3 zero pbe 10 10\n"
+        )
+        # Exercise insertion as well as updates, including the index shift when
+        # an existing D3 coefficient follows a newly inserted DeepMD coefficient.
+        for coeff_lines in (
+            [],
+            ["pair_coeff * *\n"],
+            ["pair_coeff * * dispersion/d3\n"],
+            ["pair_coeff * * deepmd\n", "pair_coeff * * dispersion/d3\n"],
+        ):
+            with self.subTest(coeff_lines=coeff_lines):
+                lines = other_stage + [deepmd_style] + coeff_lines + other_stage
+                expected = (
+                    other_stage
+                    + [
+                        deepmd_style,
+                        "pair_coeff      * * deepmd C Cl H O\n",
+                        "pair_coeff      * * dispersion/d3 C Cl H O\n",
+                    ]
+                    + other_stage
+                )
+
+                result = revise_lmp_input_pair_coeff(lines, jdata)
+                self.assertEqual(result, expected)
+                self.assertEqual(revise_lmp_input_pair_coeff(result, jdata), expected)
+
+    def test_revise_lmp_input_pair_coeff_d3_is_idempotent(self):
+        jdata = {
+            "type_map": ["C", "Cl", "H", "O"],
+            "lmp_d3": {"enable": True},
+        }
+        lines = ["pair_style deepmd graph.pb\n", "pair_coeff * *\n"]
+
+        result = revise_lmp_input_pair_coeff(lines, jdata)
+        result = revise_lmp_input_pair_coeff(result, jdata)
+
+        self.assertEqual(result.count("pair_coeff      * * deepmd C Cl H O\n"), 1)
+        self.assertEqual(
+            result.count("pair_coeff      * * dispersion/d3 C Cl H O\n"), 1
+        )
+
     def test_find_only_one_key_1(self):
         lines = ["aaa bbb ccc\n", "bbb ccc\n", "ccc bbb ccc\n"]
         idx = find_only_one_key(lines, ["bbb", "ccc"])
@@ -648,6 +898,91 @@ class MakeModelDeviByReviseMatrix(unittest.TestCase):
         tmp = " ".join(lines[3].split())
         self.assertEqual(tmp, "ddd")
 
+    def test_revise_lmp_input_model_with_relative_params_v1(self):
+        """Test that revise_lmp_input_model properly handles use_relative and epsilon for DeepMD v1+."""
+        lines = ["foo\n", "pair_style deepmd aaa ccc fff\n", "bar\n", "\n"]
+        ref_lines = copy.deepcopy(lines)
+
+        # Create jdata with relative parameters
+        jdata = {
+            "use_relative": True,
+            "epsilon": 1.5,
+            "use_relative_v": True,
+            "epsilon_v": 2.0,
+        }
+
+        lines_result = revise_lmp_input_model(
+            lines, ["model0", "model1"], 10, "1", jdata=jdata
+        )
+
+        # Check that other lines remain unchanged
+        for ii in [0, 2, 3]:
+            self.assertEqual(lines_result[ii], ref_lines[ii])
+
+        # The pair_style line should include relative keywords
+        tmp = " ".join(lines_result[1].split())
+        expected = "pair_style deepmd model0 model1 out_freq 10 out_file model_devi.out relative 1.5 relative_v 2.0"
+        self.assertEqual(tmp, expected)
+
+    def test_revise_lmp_input_model_with_partial_relative_params_v1(self):
+        """Test with only use_relative enabled."""
+        lines = ["foo\n", "pair_style deepmd aaa ccc fff\n", "bar\n", "\n"]
+        ref_lines = copy.deepcopy(lines)
+
+        # Create jdata with only force relative parameters
+        jdata = {"use_relative": True, "epsilon": 1.0}
+
+        lines_result = revise_lmp_input_model(
+            lines, ["model0", "model1"], 10, "1", jdata=jdata
+        )
+
+        # Check that other lines remain unchanged
+        for ii in [0, 2, 3]:
+            self.assertEqual(lines_result[ii], ref_lines[ii])
+
+        # The pair_style line should include relative keyword for force only
+        tmp = " ".join(lines_result[1].split())
+        expected = "pair_style deepmd model0 model1 out_freq 10 out_file model_devi.out relative 1.0"
+        self.assertEqual(tmp, expected)
+
+    def test_revise_lmp_input_model_without_relative_params_v1(self):
+        """Test behavior when no relative parameters are provided (should work as before)."""
+        lines = ["foo\n", "pair_style deepmd aaa ccc fff\n", "bar\n", "\n"]
+        ref_lines = copy.deepcopy(lines)
+
+        # No jdata provided
+        lines_result = revise_lmp_input_model(lines, ["model0", "model1"], 10, "1")
+
+        # Check that other lines remain unchanged
+        for ii in [0, 2, 3]:
+            self.assertEqual(lines_result[ii], ref_lines[ii])
+
+        # The pair_style line should be the basic version
+        tmp = " ".join(lines_result[1].split())
+        expected = "pair_style deepmd model0 model1 out_freq 10 out_file model_devi.out"
+        self.assertEqual(tmp, expected)
+
+    def test_revise_lmp_input_model_with_relative_and_ele_temp(self):
+        """Test that relative parameters work together with electron temperature."""
+        lines = ["foo\n", "pair_style deepmd aaa ccc fff\n", "bar\n", "\n"]
+        ref_lines = copy.deepcopy(lines)
+
+        # Create jdata with relative parameters
+        jdata = {"use_relative": True, "epsilon": 1.0}
+
+        lines_result = revise_lmp_input_model(
+            lines, ["model0", "model1"], 10, "1", use_ele_temp=1, jdata=jdata
+        )
+
+        # Check that other lines remain unchanged
+        for ii in [0, 2, 3]:
+            self.assertEqual(lines_result[ii], ref_lines[ii])
+
+        # The pair_style line should include both relative and electron temperature
+        tmp = " ".join(lines_result[1].split())
+        expected = "pair_style deepmd model0 model1 out_freq 10 out_file model_devi.out relative 1.0 fparam ${ELE_TEMP}"
+        self.assertEqual(tmp, expected)
+
 
 class TestMakeMDAMBER(unittest.TestCase):
     def tearDown(self):
@@ -697,7 +1032,10 @@ class TestMakeMDAMBER(unittest.TestCase):
         restart_text = "This is the fake restart file to test `restart_from_iter`"
         with open(
             os.path.join(
-                "iter.%06d" % 0, "01.model_devi", "task.000.000000", "rc.rst7"
+                "iter.%06d" % 0,  # noqa: UP031
+                "01.model_devi",
+                "task.000.000000",
+                "rc.rst7",
             ),
             "w",
         ) as fw:
@@ -708,13 +1046,16 @@ class TestMakeMDAMBER(unittest.TestCase):
         self._check_input(1)
         with open(
             os.path.join(
-                "iter.%06d" % 1, "01.model_devi", "task.000.000000", "init.rst7"
+                "iter.%06d" % 1,  # noqa: UP031
+                "01.model_devi",
+                "task.000.000000",
+                "init.rst7",
             )
         ) as f:
             assert f.read() == restart_text
 
     def _check_input(self, iter_idx: int):
-        md_dir = os.path.join("iter.%06d" % iter_idx, "01.model_devi")
+        md_dir = os.path.join("iter.%06d" % iter_idx, "01.model_devi")  # noqa: UP031
         assert os.path.isfile(os.path.join(md_dir, "init0.mdin"))
         assert os.path.isfile(os.path.join(md_dir, "qmmm0.parm7"))
         tasks = glob.glob(os.path.join(md_dir, "task.*"))
