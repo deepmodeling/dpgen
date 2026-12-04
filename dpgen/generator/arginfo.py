@@ -157,6 +157,9 @@ def training_args_dp() -> list[Argument]:
     doc_training_reuse_start_lr = (
         "The learning rate the start of the training." + doc_reusing
     )
+    doc_training_reuse_decay_steps = (
+        "The decay steps of learning rate during training." + doc_reusing
+    )
     doc_training_reuse_start_pref_e = (
         "The prefactor of energy loss at the start of the training." + doc_reusing
     )
@@ -235,6 +238,13 @@ def training_args_dp() -> list[Argument]:
             optional=True,
             default=None,
             doc=doc_training_reuse_start_lr,
+        ),
+        Argument(
+            "training_reuse_decay_steps",
+            [None, int],
+            optional=True,
+            default=None,
+            doc=doc_training_reuse_decay_steps,
         ),
         Argument(
             "training_reuse_start_pref_e",

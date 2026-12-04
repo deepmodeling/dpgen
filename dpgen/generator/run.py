@@ -1007,6 +1007,7 @@ def _prepare_training_input(
     training_reuse_start_lr,
     training_reuse_start_pref_e,
     training_reuse_start_pref_f,
+    training_reuse_decay_steps=None,
 ):
     """Inject DP-GEN data and per-iteration settings into one model config.
 
@@ -1109,6 +1110,11 @@ def _prepare_training_input(
             jinput["loss"]["start_pref_f"] = training_reuse_start_pref_f
         if training_reuse_start_lr is not None:
             jinput["learning_rate"]["start_lr"] = training_reuse_start_lr
+        # Preserve the template decay schedule unless an explicit reuse override is set.
+        if training_reuse_decay_steps is not None:
+            jinput.setdefault("learning_rate", {})["decay_steps"] = (
+                training_reuse_decay_steps
+            )
 
 
 def make_train_dp(iter_index, jdata, mdata):
@@ -1138,6 +1144,7 @@ def make_train_dp(iter_index, jdata, mdata):
         training_reuse_stop_batch = None
 
     training_reuse_start_lr = jdata.get("training_reuse_start_lr")
+    training_reuse_decay_steps = jdata.get("training_reuse_decay_steps")
     training_reuse_start_pref_e = jdata.get("training_reuse_start_pref_e")
     training_reuse_start_pref_f = jdata.get("training_reuse_start_pref_f")
     model_devi_activation_func = jdata.get("model_devi_activation_func", None)
@@ -1322,6 +1329,7 @@ def make_train_dp(iter_index, jdata, mdata):
             training_reuse_start_lr,
             training_reuse_start_pref_e,
             training_reuse_start_pref_f,
+            training_reuse_decay_steps=training_reuse_decay_steps,
         )
         if ii == 0 and legacy_single:
             # Keep the legacy single-dict view synchronized after preparation while
