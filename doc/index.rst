@@ -9,6 +9,7 @@ DPGEN's documentation
    :caption: Overview
 
    overview/overview
+   overview/supported-software
    overview/cli
    overview/code-structure
 
@@ -16,7 +17,7 @@ DPGEN's documentation
 
 .. toctree::
    :maxdepth: 2
-   :caption: Workflow 
+   :caption: Workflow
 
    run/index.rst
    init/index.rst
@@ -28,10 +29,10 @@ DPGEN's documentation
 .. toctree::
    :maxdepth: 2
    :caption: Tutorial
-   :glob:  
+   :glob:
 
    Tutorials <https://tutorials.deepmodeling.com/en/latest/Tutorials/DP-GEN/>
-   Publications <https://deepmodeling.com/blog/papers/dpgen/>
+   Publications <https://blogs.deepmodeling.com/papers/dpgen/>
 
 .. _user-guide:
 
@@ -64,5 +65,5 @@ How to get help from the community
 * :ref:`modindex`
 * :ref:`search`
 
-.. _feedback: 
-.. _affiliated packages: 
+.. _feedback:
+.. _affiliated packages:
