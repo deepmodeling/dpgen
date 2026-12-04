@@ -26,7 +26,7 @@ mass            4 15.999000
 
 # read in the potentia
 pair_style      deepmd ../graph.001.pb ../graph.000.pb ../graph.003.pb ../graph.002.pb  out_freq ${THERMO_FREQ} out_file model_devi.out
-pair_coeff
+pair_coeff      * *
 
 # output observables
 thermo_style    custom step temp pe ke etotal press vol lx ly lz xy xz yz

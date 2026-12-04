@@ -139,10 +139,6 @@
         {
             "_idx": 1,
             "ensemble": "npt",
-            "press": [
-                1,
-                100
-            ],
             "sys_idx": [
                 0
             ],
