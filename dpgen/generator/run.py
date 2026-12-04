@@ -51,7 +51,6 @@ from dpgen.generator.lib.cp2k import (
 from dpgen.generator.lib.ele_temp import NBandsEsti
 from dpgen.generator.lib.gaussian import make_gaussian_input, take_cluster
 from dpgen.generator.lib.lammps import (
-    conditioning_keywords,
     get_all_dumped_forces,
     get_dumped_forces,
     make_lammps_input,
@@ -95,8 +94,11 @@ from dpgen.remote.decide_machine import convert_mdata
 from dpgen.util import (
     convert_training_data_to_hdf5,
     expand_sys_str,
+    extract_conditioning_arrays,
+    has_conditioning,
     load_file,
     normalize,
+    normalize_conditioning,
     sepline,
     set_directory,
     setup_conditioning,
@@ -963,61 +965,8 @@ def make_train(iter_index, jdata, mdata):
         raise ValueError(f"Unsupported engine: {mlp_engine}")
 
 
-def _normalize_conditioning(jdata):
-    """Normalize generic frame/atom conditioning declarations.
-
-    ``conditioning`` is a mapping with ``fparam`` and ``aparam`` lists. Each
-    item contains ``name``, ``source`` and a positive integer ``dim``. The
-    source is read from the FP task's ``job.json`` metadata.
-    """
-    raw = jdata.get("conditioning")
-    use_ele_temp = jdata.get("use_ele_temp", 0)
-    if raw == {}:
-        raw = None
-    if raw is not None and not isinstance(raw, dict):
-        raise TypeError("conditioning must be a mapping when provided")
-    if raw and use_ele_temp:
-        raise ValueError(
-            "conditioning and nonzero use_ele_temp cannot be configured together"
-        )
-    if raw is None:
-        if use_ele_temp == 0:
-            return {"fparam": [], "aparam": []}
-        if use_ele_temp == 1:
-            raw = {"fparam": [{"name": "ele_temp", "source": "ele_temp", "dim": 1}]}
-        elif use_ele_temp == 2:
-            raw = {"aparam": [{"name": "ele_temp", "source": "ele_temp", "dim": 1}]}
-        else:
-            raise RuntimeError("invalid setting for use_ele_temp " + str(use_ele_temp))
-    normalized = {"fparam": [], "aparam": []}
-    for location in ("fparam", "aparam"):
-        entries = raw.get(location, [])
-        if entries is None:
-            entries = []
-        if not isinstance(entries, list):
-            raise TypeError(f"conditioning.{location} must be a list")
-        names = set()
-        for entry in entries:
-            if not isinstance(entry, dict):
-                raise TypeError(f"conditioning.{location} entries must be mappings")
-            name = entry.get("name")
-            source = entry.get("source", name)
-            dim = entry.get("dim", 1)
-            if not isinstance(name, str) or not name:
-                raise ValueError(f"conditioning.{location} entry needs a name")
-            if not isinstance(source, str) or not source:
-                raise ValueError(f"conditioning.{location}.{name} entry needs a source")
-            if not isinstance(dim, int) or isinstance(dim, bool) or dim <= 0:
-                raise ValueError(
-                    f"conditioning.{location}.{name}.dim must be a positive integer"
-                )
-            if name in names:
-                raise ValueError(
-                    f"conditioning.{location} contains duplicate name {name!r}"
-                )
-            names.add(name)
-            normalized[location].append({"name": name, "source": source, "dim": dim})
-    return normalized
+_normalize_conditioning = normalize_conditioning
+_extract_conditioning_arrays = extract_conditioning_arrays
 
 
 def _conditioning_dims(conditioning):
@@ -1039,47 +988,6 @@ def _set_conditioning_params(jinput, conditioning) -> None:
             fitting_net["numb_fparam"] = fparam_dim
         if aparam_dim:
             fitting_net["numb_aparam"] = aparam_dim
-
-
-def _extract_conditioning_arrays(job_data, conditioning, natoms):
-    """Read configured conditioning values from one FP job metadata mapping."""
-    arrays = {}
-    for location in ("fparam", "aparam"):
-        values = []
-        for item in conditioning[location]:
-            params = job_data.get("params", {})
-            if not isinstance(params, dict):
-                raise RuntimeError("job.json.params must be a mapping")
-            value = params.get(
-                item["source"],
-                params.get(
-                    item["name"],
-                    job_data.get(item["source"], job_data.get(item["name"])),
-                ),
-            )
-            if value is None:
-                raise RuntimeError(
-                    f"conditioning source {item['source']!r} is missing from job.json"
-                )
-            array = np.asarray(value, dtype=float).reshape(-1)
-            if array.size != item["dim"]:
-                raise RuntimeError(
-                    f"conditioning source {item['source']!r} has width "
-                    f"{array.size}, expected {item['dim']}"
-                )
-            if not np.all(np.isfinite(array)):
-                raise RuntimeError(
-                    f"conditioning source {item['source']!r} contains non-finite values"
-                )
-            values.extend(array.tolist())
-        if values:
-            if location == "fparam":
-                arrays[location] = np.asarray(values, dtype=float).reshape(1, -1)
-            else:
-                arrays[location] = np.tile(
-                    np.asarray(values, dtype=float), (natoms, 1)
-                ).reshape(1, natoms, -1)
-    return arrays
 
 
 def _set_ele_temp_params(jinput, use_ele_temp) -> None:
@@ -2075,6 +1983,10 @@ def revise_lmp_input_model(
     jdata=None,
     conditioning=None,
 ):
+    if has_conditioning(conditioning):
+        raise ValueError(
+            "generic conditioning is not supported with LAMMPS template (rev_mat) jobs"
+        )
     idx = find_only_one_key(lmp_lines, ["pair_style", "deepmd"])
     graph_list = " ".join(task_model_list)
 
@@ -2106,10 +2018,6 @@ def revise_lmp_input_model(
 
         if use_ele_temp == 1:
             keywords += "fparam ${ELE_TEMP}"
-        if conditioning:
-            conditioning_text = conditioning_keywords(conditioning)
-            if conditioning_text:
-                keywords += conditioning_text + " "
 
         if d3_enabled:
             d3_params = f"{lmp_d3['damping_function']} {lmp_d3['functional']} {lmp_d3['cutoff']} {lmp_d3['cn_cutoff']}"
@@ -2589,11 +2497,14 @@ def _make_model_devi_revmat(iter_index, jdata, mdata, conf_systems):
         raise RuntimeError("system index should be uniq")
 
     use_ele_temp = jdata.get("use_ele_temp", 0)
-    conditioning = (
-        _normalize_conditioning(jdata)
-        if jdata.get("conditioning")
-        else {"fparam": [], "aparam": []}
+    explicit_conditioning = (
+        _normalize_conditioning(jdata) if jdata.get("conditioning") else None
     )
+    if has_conditioning(explicit_conditioning):
+        raise ValueError(
+            "generic conditioning is not supported with LAMMPS template (rev_mat) jobs"
+        )
+    conditioning = None
     mass_map = jdata["mass_map"]
     use_plm = jdata.get("model_devi_plumed", False)
     use_plm_path = jdata.get("model_devi_plumed_path", False)
@@ -2815,11 +2726,11 @@ def _make_model_devi_native(iter_index, jdata, mdata, conf_systems):
         raise RuntimeError("system index should be uniq")
 
     use_ele_temp = jdata.get("use_ele_temp", 0)
-    conditioning = (
-        _normalize_conditioning(jdata)
-        if jdata.get("conditioning")
-        else {"fparam": [], "aparam": []}
+    explicit_conditioning = (
+        _normalize_conditioning(jdata) if jdata.get("conditioning") else None
     )
+    use_conditioning = has_conditioning(explicit_conditioning)
+    conditioning = explicit_conditioning if use_conditioning else None
     (
         model_devi_dt,
         model_devi_neidelay,
@@ -2846,7 +2757,7 @@ def _make_model_devi_native(iter_index, jdata, mdata, conf_systems):
         for cc in ss:
             for tt_ in temps:
                 param_values = {}
-                if conditioning and isinstance(tt_, dict):
+                if use_conditioning and isinstance(tt_, dict):
                     tt = tt_.get("temperature", tt_.get("temp"))
                     param_values = dict(tt_.get("params", {}))
                     if tt is None:
@@ -2873,10 +2784,6 @@ def _make_model_devi_native(iter_index, jdata, mdata, conf_systems):
                         else:
                             te_f = None
                             te_a = tt
-                elif conditioning:
-                    tt = tt_
-                    te_f = None
-                    te_a = None
                 else:
                     tt = tt_
                     te_f = None
@@ -5601,9 +5508,12 @@ def post_fp_vasp(iter_index, jdata, rfailed=None):
         model_devi_jobs = jdata["model_devi_jobs"]
         assert iter_index < len(model_devi_jobs)
     use_ele_temp = jdata.get("use_ele_temp", 0)
-    conditioning = _normalize_conditioning(jdata)
-    if conditioning:
-        setup_conditioning(conditioning)
+    explicit_conditioning = (
+        _normalize_conditioning(jdata) if jdata.get("conditioning") else None
+    )
+    use_conditioning = has_conditioning(explicit_conditioning)
+    if use_conditioning:
+        setup_conditioning(explicit_conditioning)
 
     iter_name = make_iter_name(iter_index)
     work_path = os.path.join(iter_name, fp_name)
@@ -5643,17 +5553,25 @@ def post_fp_vasp(iter_index, jdata, rfailed=None):
                     _sys = dpdata.LabeledSystem()
                     dlog.info("Failed fp path: {}".format(oo.replace("OUTCAR", "")))
             if len(_sys) == 1:
-                # save ele_temp, if any
-                if os.path.exists(oo.replace("OUTCAR", "job.json")):
-                    with open(oo.replace("OUTCAR", "job.json")) as fp:
-                        job_data = json.load(fp)
-                    if conditioning:
-                        arrays = _extract_conditioning_arrays(
-                            job_data, conditioning, _sys.get_natoms()
+                job_json_path = oo.replace("OUTCAR", "job.json")
+                if use_conditioning:
+                    if not os.path.exists(job_json_path):
+                        raise RuntimeError(
+                            f"job.json is missing for FP task {os.path.dirname(oo)} "
+                            "while conditioning is configured"
                         )
-                        _sys.data.update(arrays)
-                        _sys.check_data()
-                    elif "ele_temp" in job_data:
+                    with open(job_json_path) as fp:
+                        job_data = json.load(fp)
+                    arrays = _extract_conditioning_arrays(
+                        job_data, explicit_conditioning, _sys.get_natoms()
+                    )
+                    _sys.data.update(arrays)
+                    _sys.check_data()
+                elif os.path.exists(job_json_path):
+                    # save ele_temp, if any
+                    with open(job_json_path) as fp:
+                        job_data = json.load(fp)
+                    if "ele_temp" in job_data:
                         assert use_ele_temp
                         ele_temp = job_data["ele_temp"]
                         all_te.append(ele_temp)
@@ -5782,8 +5700,11 @@ def run_iter(param_file, machine_file):
 
     # set up generic conditioning data types, or the legacy alias
     use_ele_temp = jdata.get("use_ele_temp", 0)
-    if jdata.get("conditioning"):
-        setup_conditioning(_normalize_conditioning(jdata))
+    explicit_conditioning = (
+        _normalize_conditioning(jdata) if jdata.get("conditioning") else None
+    )
+    if has_conditioning(explicit_conditioning):
+        setup_conditioning(explicit_conditioning)
     elif use_ele_temp == 1:
         setup_ele_temp(False)
     elif use_ele_temp == 2:

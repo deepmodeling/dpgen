@@ -20,7 +20,9 @@ def _sample_sphere():
 
 def conditioning_variable_names(conditioning, location, item):
     """Return stable LAMMPS variable names for one conditioning item."""
-    base = re.sub(r"[^A-Za-z0-9_]", "_", item["source"]).upper()
+    # Derive variable names from the unique item name rather than source so
+    # multiple items sharing a source never overwrite each other's variables.
+    base = re.sub(r"[^A-Za-z0-9_]", "_", item["name"]).upper()
     prefix = f"DPGEN_{location.upper()}_{base}"
     if item["dim"] == 1:
         return [prefix]
@@ -65,6 +67,14 @@ def make_lammps_input(
     deepmd_version="0.1",
     nbeads=None,
 ):
+    has_conditioning = bool(
+        isinstance(conditioning, dict)
+        and (conditioning.get("fparam") or conditioning.get("aparam"))
+    )
+    if has_conditioning and Version(deepmd_version) < Version("1"):
+        raise RuntimeError(
+            "generic conditioning is only supported by deepmd-kit >= 1.0.0, please upgrade your deepmd-kit"
+        )
     if (ele_temp_f is not None or ele_temp_a is not None) and Version(
         deepmd_version
     ) < Version("1"):
@@ -96,7 +106,7 @@ def make_lammps_input(
         ret += f"variable        ELE_TEMP        equal {ele_temp_f:f}\n"
     if ele_temp_a is not None:
         ret += f"variable        ELE_TEMP        equal {ele_temp_a:f}\n"
-    if conditioning:
+    if has_conditioning:
         param_values = param_values or {}
         for location in ("fparam", "aparam"):
             for item in conditioning.get(location, []):
@@ -182,7 +192,7 @@ def make_lammps_input(
             keywords += "fparam ${ELE_TEMP}"
         if ele_temp_a is not None:
             keywords += "aparam ${ELE_TEMP}"
-        if conditioning:
+        if has_conditioning:
             conditioning_text = conditioning_keywords(conditioning)
             if conditioning_text:
                 keywords += conditioning_text + " "

@@ -588,6 +588,163 @@ class TestRunTrainDeepmdBackend(unittest.TestCase):
                 }
             )
 
+    def test_conditioning_variable_names_use_item_name_and_reject_collisions(self):
+        from dpgen.generator.lib.lammps import (
+            conditioning_keywords,
+            conditioning_variable_names,
+            make_lammps_input,
+        )
+
+        conditioning = _normalize_conditioning(
+            {
+                "conditioning": {
+                    "fparam": [
+                        {"name": "alpha", "source": "shared", "dim": 1},
+                        {"name": "beta", "source": "shared", "dim": 1},
+                    ]
+                }
+            }
+        )
+        names_a = conditioning_variable_names(
+            conditioning, "fparam", conditioning["fparam"][0]
+        )
+        names_b = conditioning_variable_names(
+            conditioning, "fparam", conditioning["fparam"][1]
+        )
+        self.assertEqual(names_a, ["DPGEN_FPARAM_ALPHA"])
+        self.assertEqual(names_b, ["DPGEN_FPARAM_BETA"])
+        self.assertEqual(
+            conditioning_keywords(conditioning),
+            "fparam ${DPGEN_FPARAM_ALPHA} ${DPGEN_FPARAM_BETA}",
+        )
+        with self.assertRaisesRegex(ValueError, "collides"):
+            _normalize_conditioning(
+                {
+                    "conditioning": {
+                        "fparam": [
+                            {"name": "a-b", "dim": 1},
+                            {"name": "a_b", "dim": 1},
+                        ]
+                    }
+                }
+            )
+        with self.assertRaisesRegex(RuntimeError, "deepmd-kit >= 1.0.0"):
+            make_lammps_input(
+                "nvt",
+                "conf.lmp",
+                ["graph.000.pb"],
+                10,
+                0.001,
+                None,
+                10,
+                [1.0],
+                300.0,
+                {},
+                pres=1.0,
+                conditioning=conditioning,
+                param_values={"shared": 1.0},
+                deepmd_version="0.12",
+            )
+
+    def test_conditioning_rejected_in_template_mode(self):
+        from dpgen.generator.run import revise_lmp_input_model
+
+        conditioning = _normalize_conditioning(
+            {"conditioning": {"fparam": [{"name": "temperature", "dim": 1}]}}
+        )
+        with self.assertRaisesRegex(ValueError, "not supported"):
+            revise_lmp_input_model(
+                ["pair_style deepmd graph.000.pb\n"],
+                ["graph.000.pb"],
+                10,
+                deepmd_version="2.0",
+                conditioning=conditioning,
+            )
+
+    def test_conditioning_attached_in_post_fp_dpdata(self):
+        import dpdata
+        import numpy as np
+
+        from dpgen.generator.post_fp import post_fp_dpdata
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            work_path = Path(tmpdir)
+            task = work_path / "task.000.000000"
+            task.mkdir(parents=True)
+            (task / "output").write_text("dummy pwscf output\n")
+            (task / "job.json").write_text(
+                json.dumps({"params": {"temperature": 300.0, "local": 2.5}})
+            )
+            sample = dpdata.LabeledSystem(
+                data={
+                    "atom_names": ["H"],
+                    "atom_numbs": [2],
+                    "atom_types": np.array([0, 0], dtype=int),
+                    "cells": np.eye(3, dtype=float).reshape(1, 3, 3),
+                    "coords": np.zeros((1, 2, 3), dtype=float),
+                    "energies": np.array([-1.0], dtype=float),
+                    "forces": np.zeros((1, 2, 3), dtype=float),
+                    "orig": np.zeros(3, dtype=float),
+                }
+            )
+            with patch(
+                "dpgen.generator.post_fp.dpdata.LabeledSystem", return_value=sample
+            ):
+                post_fp_dpdata(
+                    str(work_path),
+                    {
+                        "fp_style": "pwscf",
+                        "type_map": ["H"],
+                        "conditioning": {
+                            "fparam": [{"name": "temperature", "dim": 1}],
+                            "aparam": [{"name": "local", "dim": 1}],
+                        },
+                    },
+                )
+            np.testing.assert_allclose(sample.data["fparam"], [[300.0]])
+            np.testing.assert_allclose(sample.data["aparam"], [[[2.5], [2.5]]])
+
+    def test_post_fp_vasp_preserves_legacy_ele_temp_when_job_json_lacks_key(self):
+        import dpdata
+        import numpy as np
+
+        from dpgen.generator.run import post_fp_vasp
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            previous = os.getcwd()
+            try:
+                os.chdir(tmpdir)
+                task = Path("iter.000000/02.fp/task.000.000000")
+                task.mkdir(parents=True)
+                (task / "OUTCAR").write_text("dummy\n")
+                (task / "job.json").write_text(json.dumps({"ensemble": "nvt"}))
+                sample = dpdata.LabeledSystem(
+                    data={
+                        "atom_names": ["H"],
+                        "atom_numbs": [1],
+                        "atom_types": np.array([0], dtype=int),
+                        "cells": np.eye(3, dtype=float).reshape(1, 3, 3),
+                        "coords": np.zeros((1, 1, 3), dtype=float),
+                        "energies": np.array([-1.0], dtype=float),
+                        "forces": np.zeros((1, 1, 3), dtype=float),
+                        "orig": np.zeros(3, dtype=float),
+                    }
+                )
+                with patch(
+                    "dpgen.generator.run.dpdata.LabeledSystem", return_value=sample
+                ):
+                    post_fp_vasp(
+                        0,
+                        {
+                            "type_map": ["H"],
+                            "model_devi_jobs": [{}],
+                            "use_ele_temp": 1,
+                        },
+                    )
+                self.assertNotIn("fparam", sample.data)
+            finally:
+                os.chdir(previous)
+
     def test_make_train_generates_cross_architecture_inputs(self):
         jdata = {
             "numb_models": 3,

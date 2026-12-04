@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 import json
 import os
+import re
 from contextlib import (
     contextmanager,
 )
@@ -219,6 +220,122 @@ def load_file(filename: str | os.PathLike) -> dict:
     else:
         raise ValueError(f"Unsupported file format: {filename}")
     return data
+
+
+def has_conditioning(conditioning) -> bool:
+    """Return whether a normalized conditioning mapping has any active entries."""
+    return bool(
+        isinstance(conditioning, dict)
+        and (conditioning.get("fparam") or conditioning.get("aparam"))
+    )
+
+
+def normalize_conditioning(jdata):
+    """Normalize generic frame/atom conditioning declarations.
+
+    ``conditioning`` is a mapping with ``fparam`` and ``aparam`` lists. Each
+    item contains ``name``, ``source`` and a positive integer ``dim``. The
+    source is read from the FP task's ``job.json`` metadata.
+    """
+    raw = jdata.get("conditioning")
+    use_ele_temp = jdata.get("use_ele_temp", 0)
+    if raw == {}:
+        raw = None
+    if raw is not None and not isinstance(raw, dict):
+        raise TypeError("conditioning must be a mapping when provided")
+    if raw and use_ele_temp:
+        raise ValueError(
+            "conditioning and nonzero use_ele_temp cannot be configured together"
+        )
+    if raw is None:
+        if use_ele_temp == 0:
+            return {"fparam": [], "aparam": []}
+        if use_ele_temp == 1:
+            raw = {"fparam": [{"name": "ele_temp", "source": "ele_temp", "dim": 1}]}
+        elif use_ele_temp == 2:
+            raw = {"aparam": [{"name": "ele_temp", "source": "ele_temp", "dim": 1}]}
+        else:
+            raise RuntimeError("invalid setting for use_ele_temp " + str(use_ele_temp))
+    normalized = {"fparam": [], "aparam": []}
+    for location in ("fparam", "aparam"):
+        entries = raw.get(location, [])
+        if entries is None:
+            entries = []
+        if not isinstance(entries, list):
+            raise TypeError(f"conditioning.{location} must be a list")
+        names = set()
+        sanitized_names = set()
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise TypeError(f"conditioning.{location} entries must be mappings")
+            name = entry.get("name")
+            source = entry.get("source", name)
+            dim = entry.get("dim", 1)
+            if not isinstance(name, str) or not name:
+                raise ValueError(f"conditioning.{location} entry needs a name")
+            if not isinstance(source, str) or not source:
+                raise ValueError(f"conditioning.{location}.{name} entry needs a source")
+            if not isinstance(dim, int) or isinstance(dim, bool) or dim <= 0:
+                raise ValueError(
+                    f"conditioning.{location}.{name}.dim must be a positive integer"
+                )
+            if name in names:
+                raise ValueError(
+                    f"conditioning.{location} contains duplicate name {name!r}"
+                )
+            sanitized = re.sub(r"[^A-Za-z0-9_]", "_", name).upper()
+            if sanitized in sanitized_names:
+                raise ValueError(
+                    f"conditioning.{location} name {name!r} collides with another "
+                    f"LAMMPS variable prefix {sanitized!r}"
+                )
+            names.add(name)
+            sanitized_names.add(sanitized)
+            normalized[location].append({"name": name, "source": source, "dim": dim})
+    return normalized
+
+
+def extract_conditioning_arrays(job_data, conditioning, natoms, nframes=1):
+    """Read configured conditioning values from one FP job metadata mapping."""
+    arrays = {}
+    for location in ("fparam", "aparam"):
+        values = []
+        for item in conditioning[location]:
+            params = job_data.get("params", {})
+            if not isinstance(params, dict):
+                raise RuntimeError("job.json.params must be a mapping")
+            value = params.get(
+                item["source"],
+                params.get(
+                    item["name"],
+                    job_data.get(item["source"], job_data.get(item["name"])),
+                ),
+            )
+            if value is None:
+                raise RuntimeError(
+                    f"conditioning source {item['source']!r} is missing from job.json"
+                )
+            array = np.asarray(value, dtype=float).reshape(-1)
+            if array.size != item["dim"]:
+                raise RuntimeError(
+                    f"conditioning source {item['source']!r} has width "
+                    f"{array.size}, expected {item['dim']}"
+                )
+            if not np.all(np.isfinite(array)):
+                raise RuntimeError(
+                    f"conditioning source {item['source']!r} contains non-finite values"
+                )
+            values.extend(array.tolist())
+        if values:
+            if location == "fparam":
+                arrays[location] = np.tile(
+                    np.asarray(values, dtype=float), (nframes, 1)
+                ).reshape(nframes, -1)
+            else:
+                arrays[location] = np.tile(
+                    np.asarray(values, dtype=float), (nframes, natoms, 1)
+                ).reshape(nframes, natoms, -1)
+    return arrays
 
 
 def setup_conditioning(conditioning):
