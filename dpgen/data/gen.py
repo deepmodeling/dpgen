@@ -239,6 +239,17 @@ def poscar_scale(poscar_in, poscar_out, scale):
     with open(poscar_in) as fin:
         lines = list(fin)
 
+    # VASP interprets a negative line-2 factor as the target cell volume;
+    # convert it to the equivalent positive linear scaling factor first so both
+    # Direct and Cartesian scaling scale volume by scale**3 consistently.
+    pscale = float(lines[1])
+    if pscale < 0:
+        cell = np.array([[float(x) for x in lines[ii].split()] for ii in range(2, 5)])
+        cell_vol = abs(np.linalg.det(cell))
+        if cell_vol <= 0:
+            raise RuntimeError("POSCAR lattice vectors have zero volume")
+        lines[1] = f"{(abs(pscale) / cell_vol) ** (1.0 / 3.0):.16e}\n"
+
     # Determine if "Selective dynamics" is present
     if lines[7].strip().lower().startswith("s"):
         coord_type_line = 8  # If present, coordinates type is on line 9

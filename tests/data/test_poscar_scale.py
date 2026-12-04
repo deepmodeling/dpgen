@@ -85,6 +85,38 @@ Invalid
         with self.assertRaisesRegex(RuntimeError, "Unknown poscar style at line 9"):
             self._run_scale(poscar, 2.0)
 
+    def test_negative_target_volume_factor_scales_consistently(self):
+        """Negative line-2 target volume scales identically for Direct and Cartesian."""
+        for selective in (False, True):
+            sel_line = "Selective dynamics\n" if selective else ""
+            flags = " T F T" if selective else ""
+            for style in ("Direct", "Cartesian"):
+                with self.subTest(selective=selective, style=style):
+                    poscar = (
+                        "Mg\n"
+                        "-8.0\n"
+                        "1 0 0\n"
+                        "0 1 0\n"
+                        "0 0 1\n"
+                        "Mg\n"
+                        "1\n"
+                        f"{sel_line}"
+                        f"{style}\n"
+                        f"0.25 0.50 0.75{flags}\n"
+                    )
+                    scaled = self._run_scale(poscar, 2.0)
+                    factor = float(scaled[1])
+                    self.assertGreater(factor, 0.0)
+                    cell = [
+                        [float(x) for x in scaled[ii].split()] for ii in range(2, 5)
+                    ]
+                    # Volume must scale from 8 to 8 * 2^3 = 64 in all cases.
+                    vol = (factor**3) * abs(cell[0][0] * cell[1][1] * cell[2][2])
+                    self.assertAlmostEqual(vol, 64.0)
+                    coord_idx = 9 if selective else 8
+                    if selective:
+                        self.assertTrue(scaled[coord_idx].endswith("T F T"))
+
 
 if __name__ == "__main__":
     unittest.main()
