@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import argparse
 import os
 
 import numpy as np
@@ -50,23 +51,23 @@ def Write_Outcar(element, ele, volume, lat, pos, ene, force, stress, pstress):
         f.write("VRHFIN =" + str(x) + "\n")
     f.write("ions per type =")
     for x in element:
-        f.write("%5d" % ele[x])
+        f.write("%5d" % ele[x])  # noqa: UP031
     f.write(
         "\nDirection     XX             YY             ZZ             XY             YZ             ZX\n"
     )
     f.write("in kB")
-    f.write("%15.6f" % stress[0])
-    f.write("%15.6f" % stress[1])
-    f.write("%15.6f" % stress[2])
-    f.write("%15.6f" % stress[3])
-    f.write("%15.6f" % stress[4])
-    f.write("%15.6f" % stress[5])
+    f.write(f"{stress[0]:15.6f}")
+    f.write(f"{stress[1]:15.6f}")
+    f.write(f"{stress[2]:15.6f}")
+    f.write(f"{stress[3]:15.6f}")
+    f.write(f"{stress[4]:15.6f}")
+    f.write(f"{stress[5]:15.6f}")
     f.write("\n")
     ext_pressure = np.sum(stress[0] + stress[1] + stress[2]) / 3.0 - pstress
     f.write(
         f"external pressure = {ext_pressure:20.6f} kB    Pullay stress = {pstress:20.6f}  kB\n"
     )
-    f.write("volume of cell : %20.6f\n" % volume)
+    f.write(f"volume of cell : {volume:20.6f}\n")
     f.write("direct lattice vectors\n")
     for i in range(3):
         f.write("{:10.6f} {:10.6f} {:10.6f}\n".format(*tuple(lat[i])))
@@ -82,11 +83,11 @@ def Write_Outcar(element, ele, volume, lat, pos, ene, force, stress, pstress):
     f.write(f"enthalpy is  TOTEN    = {enthalpy:20.6f} {enthalpy:20.6f}\n")
 
 
-def check():
+def check(model):
     from ase.io import read
     from deepmd.calculator import DP
 
-    calc = DP(model="../graph.000.pb")  # init the model before iteration
+    calc = DP(model=model)  # init the model before iteration
 
     to_be_opti = read("POSCAR")
     to_be_opti.calc = calc
@@ -118,4 +119,6 @@ def check():
 
 cwd = os.getcwd()
 if not os.path.exists(os.path.join(cwd, "OUTCAR")):
-    check()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--model", default="../graph.000.pb")
+    check(parser.parse_args().model)

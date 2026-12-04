@@ -55,13 +55,9 @@ def copy_pp_files(tdir, fp_pp_path, fp_pp_files):
     os.chdir(cwd)
 
 
-def make_vasp(tdir, fp_params):
-    cwd = os.getcwd()
-    os.chdir(tdir)
-    incar = make_vasp_incar(fp_params)
-    with open("INCAR", "w") as fp:
-        fp.write(incar)
-    os.chdir(cwd)
+def make_vasp(tdir, fp_incar):
+    """Copy a user-provided INCAR into a relabel task directory."""
+    make_vasp_incar(tdir, fp_incar)
 
 
 def make_vasp_incar(tdir, fp_incar):
@@ -72,11 +68,12 @@ def make_vasp_incar(tdir, fp_incar):
 
 
 def make_pwscf(tdir, fp_params, mass_map, fp_pp_path, fp_pp_files, user_input):
+    """Generate PWSCF input in either legacy or user-namelist parameter mode."""
     cwd = os.getcwd()
     os.chdir(tdir)
     sys_data = dpdata.System("POSCAR").data
     sys_data["atom_masses"] = mass_map
-    ret = make_pwscf_input(sys_data, fp_pp_files, fp_params)
+    ret = make_pwscf_input(sys_data, fp_pp_files, fp_params, user_input=user_input)
     open("input", "w").write(ret)
     os.chdir(cwd)
 
@@ -90,15 +87,39 @@ def make_siesta(tdir, fp_params, fp_pp_path, fp_pp_files):
     os.chdir(cwd)
 
 
+def make_non_vasp_input(tdir, fp_style, fp_jdata, mass_map, fp_pp_path, fp_pp_files):
+    """Generate a PWSCF or Siesta input using the matching backend arguments."""
+    if "user_fp_params" in fp_jdata:
+        fp_params = fp_jdata["user_fp_params"]
+        user_input = True
+    else:
+        fp_params = fp_jdata["fp_params"]
+        user_input = False
+
+    if fp_style == "pwscf":
+        make_pwscf(
+            tdir,
+            fp_params,
+            mass_map,
+            fp_pp_path,
+            fp_pp_files,
+            user_input,
+        )
+    elif fp_style == "siesta":
+        make_siesta(tdir, fp_params, fp_pp_path, fp_pp_files)
+
+
 def create_init_tasks(target_folder, param_file, output, fp_json, verbose=True):
     target_folder = os.path.abspath(target_folder)
     output = os.path.abspath(output)
     tool_path = os.path.join(
         os.path.dirname(os.path.realpath(__file__)), "..", "template"
     )
-    jdata = json.load(open(os.path.join(target_folder, param_file)))
+    with open(os.path.join(target_folder, param_file)) as param_fp:
+        jdata = json.load(param_fp)
     update_mass_map(jdata)
-    fp_jdata = json.load(open(fp_json))
+    with open(fp_json) as fp_config:
+        fp_jdata = json.load(fp_config)
     # fp settings
     mass_map = jdata["mass_map"]
     type_map = jdata["type_map"]
@@ -117,14 +138,14 @@ def create_init_tasks(target_folder, param_file, output, fp_json, verbose=True):
             os.path.join(init_data_prefix, ii), fmt="deepmd/npy", type_map=type_map
         )
         nframes = sys.get_nframes()
-        sys_dir = os.path.join(output, "init_system.%03d" % idx)
+        sys_dir = os.path.join(output, "init_system.%03d" % idx)  # noqa: UP031
         os.makedirs(sys_dir, exist_ok=True)
         if verbose:
             print("# working on " + sys_dir)
         with open(os.path.join(sys_dir, "record"), "w") as fp:
             fp.write(os.path.join(init_data_prefix, ii) + "\n")
         for ff in range(nframes):
-            task_dir = os.path.join(sys_dir, "task.%06d" % ff)
+            task_dir = os.path.join(sys_dir, "task.%06d" % ff)  # noqa: UP031
             os.makedirs(task_dir, exist_ok=True)
             sys.to_vasp_poscar(os.path.join(task_dir, "POSCAR"), frame_idx=ff)
             # make fp
@@ -138,18 +159,10 @@ def create_init_tasks(target_folder, param_file, output, fp_json, verbose=True):
                 if os.path.lexists("INCAR"):
                     os.remove("INCAR")
                 os.symlink(os.path.relpath(os.path.join(output, "INCAR")), "INCAR")
-            elif fp_style == "pwscf":
-                try:
-                    fp_params = fp_jdata["user_fp_params"]
-                    user_input = True
-                except Exception:
-                    fp_params = fp_jdata["fp_params"]
-                    user_input = False
-                make_pwscf(
-                    ".", fp_params, mass_map, fp_pp_files, fp_pp_files, user_input
+            elif fp_style in {"pwscf", "siesta"}:
+                make_non_vasp_input(
+                    ".", fp_style, fp_jdata, mass_map, fp_pp_path, fp_pp_files
                 )
-            elif fp_style == "siesta":
-                make_siesta(".", fp_params, fp_pp_files, fp_pp_files)
             os.chdir(cwd_)
 
 
@@ -161,9 +174,11 @@ def create_tasks(
     tool_path = os.path.join(
         os.path.dirname(os.path.realpath(__file__)), "..", "template"
     )
-    jdata = json.load(open(os.path.join(target_folder, param_file)))
+    with open(os.path.join(target_folder, param_file)) as param_fp:
+        jdata = json.load(param_fp)
     update_mass_map(jdata)
-    fp_jdata = json.load(open(fp_json))
+    with open(fp_json) as fp_config:
+        fp_jdata = json.load(fp_config)
     # goto input
     cwd = os.getcwd()
     os.chdir(target_folder)
@@ -176,8 +191,10 @@ def create_tasks(
     cwd_ = os.getcwd()
     os.chdir(target_folder)
     fp_pp_path = os.path.abspath(fp_pp_path)
+    fp_incar = None
+    if fp_style == "vasp":
+        fp_incar = os.path.abspath(fp_jdata["fp_incar"])
     os.chdir(cwd_)
-    fp_params = fp_jdata["fp_params"]
     # collect tasks from iter dirs
     sys_tasks = [[] for ii in sys]
     sys_tasks_record = [[] for ii in sys]
@@ -192,7 +209,7 @@ def create_tasks(
         )
         iter_tasks.sort()
         if verbose:
-            print("# check iter " + ii + " with %6d tasks" % len(iter_tasks))
+            print("# check iter " + ii + " with %6d tasks" % len(iter_tasks))  # noqa: UP031
         for jj in iter_tasks:
             sys_idx = int(os.path.basename(jj).split(".")[-2])
             sys_tasks[sys_idx].append(jj)
@@ -215,7 +232,7 @@ def create_tasks(
                 os.path.join(ii, "01.model_devi", linked_keys[-3], "input.lammps")
             )
             human_record = (
-                "iter: %s   system: %s   model_devi_task: %s   frame: %6d   fp_task: %s   ens: %s   temp: %10.2f   pres: %10.2f"
+                "iter: %s   system: %s   model_devi_task: %s   frame: %6d   fp_task: %s   ens: %s   temp: %10.2f   pres: %10.2f"  # noqa: UP031
                 % (
                     task_record_keys[1],
                     task_record_keys[3],
@@ -237,20 +254,20 @@ def create_tasks(
     os.makedirs(output, exist_ok=True)
     if fp_style == "vasp":
         copy_pp_files(output, fp_pp_path, fp_pp_files)
-        make_vasp_incar(fp_params, output)
+        make_vasp_incar(output, fp_incar)
     if fp_style == "pwscf":
         copy_pp_files(output, fp_pp_path, fp_pp_files)
     if fp_style == "siesta":
         copy_pp_files(output, fp_pp_path, fp_pp_files)
     for si in range(numb_sys):
-        sys_dir = os.path.join(output, "system.%03d" % si)
+        sys_dir = os.path.join(output, "system.%03d" % si)  # noqa: UP031
         if verbose:
             print("# working on " + sys_dir)
-        for tt, rr in zip(sys_tasks[si], sys_tasks_record[si]):
+        for tt, rr in zip(sys_tasks[si], sys_tasks_record[si], strict=True):
             # copy poscar
-            source_path = os.path.join(("iter.%s/02.fp" % rr.split()[1]), rr.split()[9])
+            source_path = os.path.join((f"iter.{rr.split()[1]}/02.fp"), rr.split()[9])
             source_file = os.path.join(source_path, "POSCAR")
-            target_path = os.path.join(sys_dir, "task.%06d" % sys_tasks_cc[si])
+            target_path = os.path.join(sys_dir, "task.%06d" % sys_tasks_cc[si])  # noqa: UP031
             sys_tasks_cc[si] += 1
             os.makedirs(target_path, exist_ok=True)
             target_file = os.path.join(target_path, "POSCAR")
@@ -273,18 +290,10 @@ def create_tasks(
                 if os.path.lexists("INCAR"):
                     os.remove("INCAR")
                 os.symlink(os.path.relpath(os.path.join(output, "INCAR")), "INCAR")
-            elif fp_style == "pwscf":
-                try:
-                    fp_params = fp_jdata["user_fp_params"]
-                    user_input = True
-                except Exception:
-                    fp_params = fp_jdata["fp_params"]
-                    user_input = False
-                make_pwscf(
-                    ".", fp_params, mass_map, fp_pp_files, fp_pp_files, user_input
+            elif fp_style in {"pwscf", "siesta"}:
+                make_non_vasp_input(
+                    ".", fp_style, fp_jdata, mass_map, fp_pp_path, fp_pp_files
                 )
-            elif fp_style == "siesta":
-                make_siesta(".", fp_params, mass_map, fp_pp_files, fp_pp_files)
             os.chdir(cwd_)
     os.chdir(cwd)
 

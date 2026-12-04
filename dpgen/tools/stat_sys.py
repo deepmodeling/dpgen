@@ -4,9 +4,11 @@ import glob
 import json
 import os
 import sys
+from pathlib import Path
 
 sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
 from dpgen.tools.relabel import get_lmp_info
+from dpgen.util import set_directory
 
 
 def ascii_hist(count):
@@ -18,12 +20,14 @@ def ascii_hist(count):
 
 
 def stat_sys(target_folder, param_file="param.json", verbose=True, mute=False):
-    target_folder = os.path.abspath(target_folder)
-    with open(os.path.join(target_folder, param_file)) as fp:
+    target_folder = Path(target_folder).resolve()
+    with open(target_folder / param_file) as fp:
         jdata = json.load(fp)
-    # goto input
-    cwd = os.getcwd()
-    os.chdir(target_folder)
+    with set_directory(target_folder):
+        return _stat_sys(jdata, verbose=verbose, mute=mute)
+
+
+def _stat_sys(jdata, verbose=True, mute=False):
     sys = jdata["sys_configs"]
     numb_sys = len(sys)
     sys_tasks_count = [0 for ii in sys]
@@ -39,7 +43,7 @@ def stat_sys(target_folder, param_file="param.json", verbose=True, mute=False):
         )
         iter_tasks.sort()
         if verbose:
-            print("# check iter " + ii + " with %6d tasks" % len(iter_tasks))
+            print("# check iter " + ii + " with %6d tasks" % len(iter_tasks))  # noqa: UP031
         for jj in iter_tasks:
             sys_idx = int(os.path.basename(jj).split(".")[-2])
             sys_tasks_count[sys_idx] += 1
@@ -72,7 +76,7 @@ def stat_sys(target_folder, param_file="param.json", verbose=True, mute=False):
     for ii in sys_tasks_all:
         ii.sort()
     max_str_len = max([len(str(ii)) for ii in sys])
-    sys_fmt = "%%%ds   %%6d" % (max_str_len + 1)
+    sys_fmt = "%%%ds   %%6d" % (max_str_len + 1)  # noqa: UP031
     blank = max_str_len - 50
     str_blk = ""
     for ii in range(blank):
@@ -93,7 +97,6 @@ def stat_sys(target_folder, param_file="param.json", verbose=True, mute=False):
                         sys_tasks_all[ii][jj][3],
                     )
                 )
-    os.chdir(cwd)
     return sys, sys_tasks_count, sys_tasks_all
 
 

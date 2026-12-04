@@ -29,9 +29,108 @@ calypso_run_opt_name = "gen_stru_analy"
 calypso_model_devi_name = "model_devi_results"
 
 
+def _find_models(path, model_suffix=".pb"):
+    """Find model-deviation artifacts for a deployment format.
+
+    Parameters
+    ----------
+    path : str or os.PathLike
+        Directory containing committee model artifacts.
+    model_suffix : str, optional
+        Resolved model filename suffix.
+
+    Returns
+    -------
+    list[str]
+        Paths matching the resolved committee model suffix.
+    """
+    return sorted(glob.glob(os.path.join(path, f"graph*{model_suffix}")))
+
+
+def _get_calypso_model_type_map(jdata):
+    """Resolve the model type map for a single or committee configuration."""
+    training_param = jdata.get("default_training_param", {})
+    if isinstance(training_param, list):
+        training_param = training_param[0] if training_param else {}
+    model = training_param.get("model", {})
+    model_type_map = model.get("type_map", jdata["type_map"])
+    if isinstance(model_type_map, str):
+        shared_dict = model.get("shared_dict", {})
+        model_type_map = shared_dict[model_type_map.split(":", 1)[0]]
+    return model_type_map
+
+
+def _make_calypso_opt_command(deepmdkit_python, model_name):
+    """Build the CALYPSO optimization command for a resolved model.
+
+    Parameters
+    ----------
+    deepmdkit_python : str
+        Python executable used by the DeePMD environment.
+    model_name : str
+        Filename of the model artifact forwarded to CALYPSO.
+
+    Returns
+    -------
+    str
+        Shell command that invokes the optimization script.
+    """
+    return (
+        f"{deepmdkit_python} calypso_run_opt.py --model ../{model_name} "
+        "1>> model_devi.log 2>> model_devi.log"
+    )
+
+
+def _make_calypso_check_command(deepmdkit_python, model_name):
+    """Build the CALYPSO recovery command for a resolved model.
+
+    Parameters
+    ----------
+    deepmdkit_python : str
+        Python executable used by the DeePMD environment.
+    model_name : str
+        Filename of the model artifact forwarded to CALYPSO.
+
+    Returns
+    -------
+    str
+        Shell command that invokes the CALYPSO recovery script.
+    """
+    return f"{deepmdkit_python} check_outcar.py --model ../{model_name}"
+
+
 def gen_structures(
-    iter_index, jdata, mdata, caly_run_path, current_idx, length_of_caly_runopt_list
+    iter_index,
+    jdata,
+    mdata,
+    caly_run_path,
+    current_idx,
+    length_of_caly_runopt_list,
+    model_suffix=".pb",
 ):
+    """Generate and optimize one CALYPSO structure batch.
+
+    Parameters
+    ----------
+    iter_index : int
+        DP-GEN iteration index.
+    jdata : dict
+        DP-GEN workflow parameters.
+    mdata : dict
+        Machine and resource parameters.
+    caly_run_path : str
+        CALYPSO generation and optimization working directory.
+    current_idx : int
+        Index of the current CALYPSO generation.
+    length_of_caly_runopt_list : int
+        Number of CALYPSO generation directories.
+    model_suffix : str, optional
+        Resolved deployment-model suffix.
+
+    Returns
+    -------
+    None
+    """
     # run calypso
     # vsc means generate elemental, binary and ternary at the same time
     vsc = jdata.get("vsc", False)  # take CALYPSO as confs generator
@@ -50,16 +149,15 @@ def gen_structures(
     calypso_path = mdata.get("model_devi_calypso_path")
     # calypso_input_path = jdata.get('calypso_input_path')
 
-    all_models = glob.glob(os.path.join(calypso_run_opt_path, "graph*pb"))
+    all_models = _find_models(calypso_run_opt_path, model_suffix)
     model_names = [os.path.basename(ii) for ii in all_models]
 
     deepmdkit_python = mdata.get("model_devi_deepmdkit_python")
-    command = "%s calypso_run_opt.py  1>> model_devi.log 2>> model_devi.log" % (
-        deepmdkit_python
-    )
+    model_name = sorted(model_names)[0]
+    command = _make_calypso_opt_command(deepmdkit_python, model_name)
     # command = "%s calypso_run_opt.py %s 1>> model_devi.log 2>> model_devi.log" % (deepmdkit_python,os.path.abspath(calypso_run_opt_path))
     # command += "  ||  %s check_outcar.py %s " % (deepmdkit_python,os.path.abspath(calypso_run_opt_path))
-    command += "  ||  %s check_outcar.py  " % (deepmdkit_python)
+    command += f"  ||  {_make_calypso_check_command(deepmdkit_python, model_name)}"
     commands = [command]
 
     cwd = os.getcwd()
@@ -72,15 +170,15 @@ def gen_structures(
     if not vsc:
         Lpickup = _parse_calypso_input("PickUp", ".")
         PickUpStep = _parse_calypso_input("PickStep", ".")
-        if os.path.exists("tag_pickup_%s" % (str(PickUpStep))):
-            dlog.info("caution! tag_pickup_%s exists!" % str(PickUpStep))
+        if os.path.exists(f"tag_pickup_{str(PickUpStep)}"):
+            dlog.info(f"caution! tag_pickup_{str(PickUpStep)} exists!")
             Lpickup = "F"
         if Lpickup == "T":
-            ftag = open("tag_pickup_%s" % (str(PickUpStep)), "w")
+            ftag = open(f"tag_pickup_{str(PickUpStep)}", "w")
             ftag.close()
             os.remove("step")
             fstep = open("step", "w")
-            fstep.write("%12s" % str(PickUpStep))
+            fstep.write("%12s" % str(PickUpStep))  # noqa: UP031
             fstep.close()
         else:
             PickUpStep = 1
@@ -93,34 +191,35 @@ def gen_structures(
         maxstep = int(_parse_calypso_input("MaxStep", "."))
 
         for ii in range(int(PickUpStep) - 1, maxstep + 1):
-            dlog.info("CALYPSO step %s" % ii)
+            dlog.info(f"CALYPSO step {ii}")
             if ii == maxstep:
-                os.system("%s" % run_calypso)
+                os.system(f"{run_calypso}")
                 break
             # run calypso
 
-            os.system("%s" % (run_calypso))
+            os.system(f"{run_calypso}")
 
             for pop in range(ii * int(popsize), (ii + 1) * int(popsize)):
                 try:
-                    os.mkdir("task.%03d" % pop)
+                    os.mkdir("task.%03d" % pop)  # noqa: UP031
                 except Exception:
-                    shutil.rmtree("task.%03d" % pop)
-                    os.mkdir("task.%03d" % pop)
+                    shutil.rmtree("task.%03d" % pop)  # noqa: UP031
+                    os.mkdir("task.%03d" % pop)  # noqa: UP031
                 shutil.copyfile(
                     "calypso_run_opt.py",
-                    os.path.join("task.%03d" % pop, "calypso_run_opt.py"),
+                    os.path.join("task.%03d" % pop, "calypso_run_opt.py"),  # noqa: UP031
                 )
                 shutil.copyfile(
                     "check_outcar.py",
-                    os.path.join("task.%03d" % pop, "check_outcar.py"),
+                    os.path.join("task.%03d" % pop, "check_outcar.py"),  # noqa: UP031
                 )
                 shutil.copyfile(
-                    "POSCAR_%s" % str(pop - ii * int(popsize) + 1),
-                    os.path.join("task.%03d" % (pop), "POSCAR"),
+                    f"POSCAR_{str(pop - ii * int(popsize) + 1)}",
+                    os.path.join("task.%03d" % (pop), "POSCAR"),  # noqa: UP031
                 )
                 shutil.copyfile(
-                    "input.dat", os.path.join("task.%03d" % pop, "input.dat")
+                    "input.dat",
+                    os.path.join("task.%03d" % pop, "input.dat"),  # noqa: UP031
                 )
             # for iii in range(1,popsize+1):
             #    shutil.copyfile('POSCAR_%s'%str(iii),os.path.join('task.%03d'%(iii-1),'POSCAR'))
@@ -134,8 +233,7 @@ def gen_structures(
 
             if Version(api_version) < Version("1.0"):
                 raise RuntimeError(
-                    "API version %s has been removed. Please upgrade to 1.0."
-                    % api_version
+                    f"API version {api_version} has been removed. Please upgrade to 1.0."
                 )
             elif Version(api_version) >= Version("1.0"):
                 os.chdir(cwd)
@@ -163,32 +261,30 @@ def gen_structures(
             for jjj in range(ii * int(popsize), (ii + 1) * int(popsize)):
                 # to opt directory
                 shutil.copyfile(
-                    "POSCAR_%s" % str(jjj + 1 - ii * int(popsize)),
-                    os.path.join(sstep, "POSCAR_%s" % str(jjj + 1 - ii * int(popsize))),
+                    f"POSCAR_{str(jjj + 1 - ii * int(popsize))}",
+                    os.path.join(sstep, f"POSCAR_{str(jjj + 1 - ii * int(popsize))}"),
                 )
                 shutil.copyfile(
-                    os.path.join("task.%03d" % (jjj), "OUTCAR"),
-                    os.path.join(sstep, "OUTCAR_%s" % str(jjj + 1 - ii * int(popsize))),
+                    os.path.join("task.%03d" % (jjj), "OUTCAR"),  # noqa: UP031
+                    os.path.join(sstep, f"OUTCAR_{str(jjj + 1 - ii * int(popsize))}"),
                 )
                 shutil.copyfile(
-                    os.path.join("task.%03d" % (jjj), "CONTCAR"),
-                    os.path.join(
-                        sstep, "CONTCAR_%s" % str(jjj + 1 - ii * int(popsize))
-                    ),
+                    os.path.join("task.%03d" % (jjj), "CONTCAR"),  # noqa: UP031
+                    os.path.join(sstep, f"CONTCAR_{str(jjj + 1 - ii * int(popsize))}"),
                 )
                 # to run calypso directory
                 shutil.copyfile(
-                    os.path.join("task.%03d" % (jjj), "OUTCAR"),
-                    "OUTCAR_%s" % str(jjj + 1 - ii * int(popsize)),
+                    os.path.join("task.%03d" % (jjj), "OUTCAR"),  # noqa: UP031
+                    f"OUTCAR_{str(jjj + 1 - ii * int(popsize))}",
                 )
                 shutil.copyfile(
-                    os.path.join("task.%03d" % (jjj), "CONTCAR"),
-                    "CONTCAR_%s" % str(jjj + 1 - ii * int(popsize)),
+                    os.path.join("task.%03d" % (jjj), "CONTCAR"),  # noqa: UP031
+                    f"CONTCAR_{str(jjj + 1 - ii * int(popsize))}",
                 )
                 # to traj
                 shutil.copyfile(
-                    os.path.join("task.%03d" % (jjj), "traj.traj"),
-                    os.path.join("traj", "%s.traj" % str(jjj + 1)),
+                    os.path.join("task.%03d" % (jjj), "traj.traj"),  # noqa: UP031
+                    os.path.join("traj", f"{str(jjj + 1)}.traj"),
                 )
 
             tlist = glob.glob("task.*")
@@ -224,35 +320,36 @@ def gen_structures(
             if not os.path.exists(com):
                 os.mkdir(com)
             # shutil.copyfile(os.path.join(calypso_input_path,'input.dat.%s'%com),os.path.join(com,'input.dat'))
-            shutil.copyfile("input.dat.%s" % com, os.path.join(com, "input.dat"))
+            shutil.copyfile(f"input.dat.{com}", os.path.join(com, "input.dat"))
             os.chdir(com)
             os.system(run_calypso)
             os.chdir(pwd)
 
-        shutil.copyfile("input.dat.%s" % component[-1], "input.dat")
+        shutil.copyfile(f"input.dat.{component[-1]}", "input.dat")
 
         name_list = Path(".").glob("*/POSCAR_*")
         for idx, name in enumerate(name_list):
             shutil.copyfile(name, "POSCAR_%s" % (idx + 1))
             try:
-                os.mkdir("task.%04d" % (idx + 1))
+                os.mkdir("task.%04d" % (idx + 1))  # noqa: UP031
             except Exception:
-                shutil.rmtree("task.%04d" % (idx + 1))
-                os.mkdir("task.%04d" % (idx + 1))
+                shutil.rmtree("task.%04d" % (idx + 1))  # noqa: UP031
+                os.mkdir("task.%04d" % (idx + 1))  # noqa: UP031
             shutil.copyfile(
                 "calypso_run_opt.py",
-                os.path.join("task.%04d" % (idx + 1), "calypso_run_opt.py"),
+                os.path.join("task.%04d" % (idx + 1), "calypso_run_opt.py"),  # noqa: UP031
             )
             shutil.copyfile(
                 "check_outcar.py",
-                os.path.join("task.%04d" % (idx + 1), "check_outcar.py"),
+                os.path.join("task.%04d" % (idx + 1), "check_outcar.py"),  # noqa: UP031
             )
             shutil.copyfile(
-                "POSCAR_%s" % str(idx + 1),
-                os.path.join("task.%04d" % (idx + 1), "POSCAR"),
+                f"POSCAR_{str(idx + 1)}",
+                os.path.join("task.%04d" % (idx + 1), "POSCAR"),  # noqa: UP031
             )
             shutil.copyfile(
-                "input.dat", os.path.join("task.%04d" % (idx + 1), "input.dat")
+                "input.dat",
+                os.path.join("task.%04d" % (idx + 1), "input.dat"),  # noqa: UP031
             )
 
         # sys.exit()
@@ -266,7 +363,7 @@ def gen_structures(
 
         if Version(api_version) < Version("1.0"):
             raise RuntimeError(
-                "API version %s has been removed. Please upgrade to 1.0." % api_version
+                f"API version {api_version} has been removed. Please upgrade to 1.0."
             )
         elif Version(api_version) >= Version("1.0"):
             os.chdir(cwd)
@@ -292,30 +389,30 @@ def gen_structures(
         for jjj in range(len(all_task)):
             # to opt directory
             shutil.copyfile(
-                "POSCAR_%s" % str(jjj + 1),
-                os.path.join("opt", "POSCAR_%s" % str(jjj + 1)),
+                f"POSCAR_{str(jjj + 1)}",
+                os.path.join("opt", f"POSCAR_{str(jjj + 1)}"),
             )
             shutil.copyfile(
-                os.path.join("task.%04d" % (jjj + 1), "OUTCAR"),
-                os.path.join("opt", "OUTCAR_%s" % str(jjj + 1)),
+                os.path.join("task.%04d" % (jjj + 1), "OUTCAR"),  # noqa: UP031
+                os.path.join("opt", f"OUTCAR_{str(jjj + 1)}"),
             )
             shutil.copyfile(
-                os.path.join("task.%04d" % (jjj + 1), "CONTCAR"),
-                os.path.join("opt", "CONTCAR_%s" % str(jjj + 1)),
+                os.path.join("task.%04d" % (jjj + 1), "CONTCAR"),  # noqa: UP031
+                os.path.join("opt", f"CONTCAR_{str(jjj + 1)}"),
             )
             # to run calypso directory
             shutil.copyfile(
-                os.path.join("task.%04d" % (jjj + 1), "OUTCAR"),
-                "OUTCAR_%s" % str(jjj + 1),
+                os.path.join("task.%04d" % (jjj + 1), "OUTCAR"),  # noqa: UP031
+                f"OUTCAR_{str(jjj + 1)}",
             )
             shutil.copyfile(
-                os.path.join("task.%04d" % (jjj + 1), "CONTCAR"),
-                "CONTCAR_%s" % str(jjj + 1),
+                os.path.join("task.%04d" % (jjj + 1), "CONTCAR"),  # noqa: UP031
+                f"CONTCAR_{str(jjj + 1)}",
             )
             # to traj
             shutil.copyfile(
-                os.path.join("task.%04d" % (jjj + 1), "traj.traj"),
-                os.path.join("traj", "%s.traj" % str(jjj + 1)),
+                os.path.join("task.%04d" % (jjj + 1), "traj.traj"),  # noqa: UP031
+                os.path.join("traj", f"{str(jjj + 1)}.traj"),
             )
 
         tlist = glob.glob("task.*")
@@ -324,7 +421,7 @@ def gen_structures(
         # --------------------------------------------------------------
 
     if current_idx < length_of_caly_runopt_list - 1:
-        tobewrite = "1 %s\n" % (str(current_idx + 1))
+        tobewrite = f"1 {str(current_idx + 1)}\n"
     elif current_idx == length_of_caly_runopt_list - 1:
         tobewrite = "2\n"
 
@@ -336,12 +433,34 @@ def gen_structures(
     os.chdir(cwd)
 
 
-def gen_main(iter_index, jdata, mdata, caly_run_opt_list, gen_idx):
+def gen_main(iter_index, jdata, mdata, caly_run_opt_list, gen_idx, model_suffix=".pb"):
+    """Run CALYPSO generation from the selected generation index.
+
+    Parameters
+    ----------
+    iter_index : int
+        DP-GEN iteration index.
+    jdata : dict
+        DP-GEN workflow parameters.
+    mdata : dict
+        Machine and resource parameters.
+    caly_run_opt_list : list[str]
+        Ordered CALYPSO generation directories.
+    gen_idx : int
+        Generation index from which to resume.
+    model_suffix : str, optional
+        Resolved deployment-model suffix.
+
+    Returns
+    -------
+    None
+    """
     iter_name = make_iter_name(iter_index)
     work_path = os.path.join(iter_name, model_devi_name)
 
     current_gen_path = os.path.join(
-        work_path, "%s.%03d" % (calypso_run_opt_name, int(gen_idx))
+        work_path,
+        "%s.%03d" % (calypso_run_opt_name, int(gen_idx)),  # noqa: UP031
     )
     if current_gen_path not in caly_run_opt_list:
         dlog.info(
@@ -353,7 +472,13 @@ def gen_main(iter_index, jdata, mdata, caly_run_opt_list, gen_idx):
     for iidx, temp_path in enumerate(caly_run_opt_list):
         if iidx >= indice:
             gen_structures(
-                iter_index, jdata, mdata, temp_path, iidx, len(caly_run_opt_list)
+                iter_index,
+                jdata,
+                mdata,
+                temp_path,
+                iidx,
+                len(caly_run_opt_list),
+                model_suffix=model_suffix,
             )
 
 
@@ -407,7 +532,7 @@ def analysis(iter_index, jdata, calypso_model_devi_path):
             write_vasp(
                 os.path.join(
                     traj_pos_path,
-                    "%d.%03d.%03d.poscar" % (int(press_num), int(traj_num), int(idx)),
+                    "%d.%03d.%03d.poscar" % (int(press_num), int(traj_num), int(idx)),  # noqa: UP031
                 ),
                 traj,
             )
@@ -433,7 +558,7 @@ def analysis(iter_index, jdata, calypso_model_devi_path):
 
     split_lists = glob.glob(os.path.join(deepmd_data_path, "*"))
     for i, split_list in enumerate(split_lists):
-        strus_path = os.path.join(calypso_model_devi_path, "%03d.structures" % i)
+        strus_path = os.path.join(calypso_model_devi_path, "%03d.structures" % i)  # noqa: UP031
         if not os.path.exists(strus_path):
             shutil.copytree(split_list, strus_path)
         else:
@@ -448,7 +573,24 @@ def analysis(iter_index, jdata, calypso_model_devi_path):
     os.chdir(cwd)
 
 
-def run_calypso_model_devi(iter_index, jdata, mdata):
+def run_calypso_model_devi(iter_index, jdata, mdata, model_suffix=".pb"):
+    """Run the CALYPSO model-deviation workflow.
+
+    Parameters
+    ----------
+    iter_index : int
+        DP-GEN iteration index.
+    jdata : dict
+        DP-GEN workflow parameters.
+    mdata : dict
+        Machine and resource parameters.
+    model_suffix : str, optional
+        Resolved deployment-model suffix.
+
+    Returns
+    -------
+    None
+    """
     dlog.info("start running CALYPSO")
 
     iter_name = make_iter_name(iter_index)
@@ -458,7 +600,7 @@ def run_calypso_model_devi(iter_index, jdata, mdata):
     calypso_model_devi_path = os.path.join(work_path, calypso_model_devi_name)
 
     _caly_run_opt_list = glob.glob(
-        os.path.join(work_path, "%s.*" % (str(calypso_run_opt_name)))
+        os.path.join(work_path, f"{str(calypso_run_opt_name)}.*")
     )
     caly_run_opt_list = _caly_run_opt_list.copy()
     # check if gen_struc_analy.000.bk000 in caly_run_opt_list
@@ -483,7 +625,14 @@ def run_calypso_model_devi(iter_index, jdata, mdata):
         if lines[-1].strip().strip("\n").split()[0] == "1":
             # Gen Structures
             gen_index = lines[-1].strip().strip("\n").split()[1]
-            gen_main(iter_index, jdata, mdata, caly_run_opt_list, gen_index)
+            gen_main(
+                iter_index,
+                jdata,
+                mdata,
+                caly_run_opt_list,
+                gen_index,
+                model_suffix=model_suffix,
+            )
 
         elif lines[-1].strip().strip("\n") == "2":
             # Analysis & to deepmd/raw
@@ -492,7 +641,8 @@ def run_calypso_model_devi(iter_index, jdata, mdata):
         elif lines[-1].strip().strip("\n") == "3":
             # Model Devi
             _calypso_run_opt_path = os.path.abspath(caly_run_opt_list[0])
-            all_models = glob.glob(os.path.join(_calypso_run_opt_path, "graph*pb"))
+            all_models = _find_models(_calypso_run_opt_path, model_suffix)
+            model_type_map = _get_calypso_model_type_map(jdata)
             cwd = os.getcwd()
             os.chdir(calypso_model_devi_path)
             args = " ".join(
@@ -502,6 +652,8 @@ def run_calypso_model_devi(iter_index, jdata, mdata):
                     " ".join(all_models),
                     "--type_map",
                     " ".join(jdata.get("type_map")),
+                    "--model_type_map",
+                    " ".join(model_type_map),
                 ]
             )
             deepmdkit_python = mdata.get("model_devi_deepmdkit_python")

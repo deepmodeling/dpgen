@@ -5,14 +5,26 @@ import re
 
 import numpy as np
 from monty.serialization import dumpfn, loadfn
-from pymatgen.analysis.defects.generators import InterstitialGenerator
-from pymatgen.core.structure import Structure
 
 import dpgen.auto_test.lib.abacus as abacus
 import dpgen.auto_test.lib.lammps as lammps
-from dpgen.auto_test.Property import Property
+from dpgen.auto_test.Property import Property, _total_atom_count
 from dpgen.auto_test.refine import make_refine
 from dpgen.auto_test.reproduce import make_repro, post_repro
+
+
+def _smallest_nonzero_distance(distance_matrix):
+    """Return the minimum distance between two distinct atoms.
+
+    Selecting by matrix index, instead of by value, keeps a real zero distance
+    caused by coincident atoms while excluding the zero-valued diagonal.
+    """
+    distances = np.asarray(distance_matrix)
+    atom_pairs = np.triu_indices_from(distances, k=1)
+    pair_distances = distances[atom_pairs]
+    if pair_distances.size == 0:
+        raise ValueError("distance matrix does not contain a pair of atoms")
+    return float(np.min(pair_distances))
 
 
 class Interstitial(Property):
@@ -78,6 +90,9 @@ class Interstitial(Property):
         self.inter_param = inter_param if inter_param is not None else {"type": "vasp"}
 
     def make_confs(self, path_to_work, path_to_equi, refine=False):
+        from pymatgen.analysis.defects.generators import InterstitialGenerator
+        from pymatgen.core.structure import Structure
+
         path_to_work = os.path.abspath(path_to_work)
         path_to_equi = os.path.abspath(path_to_equi)
 
@@ -182,6 +197,10 @@ class Interstitial(Property):
                 insert_element_task = os.path.join(path_to_work, "element.out")
                 if os.path.isfile(insert_element_task):
                     os.remove(insert_element_task)
+                # Keep the task metadata present even when every generated
+                # interstitial is rejected by a configuration filter.
+                with open(insert_element_task, "w"):
+                    pass
 
                 for ii in self.insert_ele:
                     pre_vds = InterstitialGenerator()
@@ -190,7 +209,9 @@ class Interstitial(Property):
                         temp = jj.get_supercell_structure(
                             sc_mat=np.diag(self.supercell, k=0)
                         )
-                        smallest_distance = list(set(temp.distance_matrix.ravel()))[1]
+                        smallest_distance = _smallest_nonzero_distance(
+                            temp.distance_matrix
+                        )
                         if (
                             "conf_filters" in self.parameter
                             and "min_dist" in self.parameter["conf_filters"]
@@ -221,7 +242,7 @@ class Interstitial(Property):
                 #           task_poscar = os.path.join(output, 'POSCAR')
 
                 for ii in range(len(dss)):
-                    output_task = os.path.join(path_to_work, "task.%06d" % ii)
+                    output_task = os.path.join(path_to_work, "task.%06d" % ii)  # noqa: UP031
                     os.makedirs(output_task, exist_ok=True)
                     os.chdir(output_task)
                     for jj in [
@@ -240,7 +261,9 @@ class Interstitial(Property):
                     dumpfn(self.supercell, "supercell.json")
                 os.chdir(cwd)
 
-                if "bcc_self" in self.parameter and self.parameter["bcc_self"]:
+                # The BCC extension derives its reference from the first
+                # accepted defect. An all-filtered result has no such reference.
+                if dss and self.parameter.get("bcc_self", False):
                     super_size = (
                         self.supercell[0] * self.supercell[1] * self.supercell[2]
                     )
@@ -261,7 +284,7 @@ class Interstitial(Property):
 
                     super_latt_param = float(pos_line[2].split()[0])
 
-                    output_task1 = os.path.join(path_to_work, "task.%06d" % (len(dss)))
+                    output_task1 = os.path.join(path_to_work, "task.%06d" % (len(dss)))  # noqa: UP031
                     os.makedirs(output_task1, exist_ok=True)
                     os.chdir(output_task1)
                     task_list.append(output_task1)
@@ -269,9 +292,9 @@ class Interstitial(Property):
                         print(self.insert_ele[0], file=fout)
                     dumpfn(self.supercell, "supercell.json")
                     pos_line[chl] = (
-                        "%.6f" % float(latt_param / 4 / super_latt_param)
+                        f"{float(latt_param / 4 / super_latt_param):.6f}"
                         + " "
-                        + "%.6f" % float(latt_param / 2 / super_latt_param)
+                        + f"{float(latt_param / 2 / super_latt_param):.6f}"
                         + " 0.000000 "
                         + self.insert_ele[0]
                     )
@@ -282,7 +305,8 @@ class Interstitial(Property):
                     os.chdir(cwd)
 
                     output_task2 = os.path.join(
-                        path_to_work, "task.%06d" % (len(dss) + 1)
+                        path_to_work,
+                        "task.%06d" % (len(dss) + 1),  # noqa: UP031
                     )
                     os.makedirs(output_task2, exist_ok=True)
                     os.chdir(output_task2)
@@ -291,9 +315,9 @@ class Interstitial(Property):
                         print(self.insert_ele[0], file=fout)
                     dumpfn(self.supercell, "supercell.json")
                     pos_line[chl] = (
-                        "%.6f" % float(latt_param / 2 / super_latt_param)
+                        f"{float(latt_param / 2 / super_latt_param):.6f}"
                         + " "
-                        + "%.6f" % float(latt_param / 2 / super_latt_param)
+                        + f"{float(latt_param / 2 / super_latt_param):.6f}"
                         + " 0.000000 "
                         + self.insert_ele[0]
                     )
@@ -304,7 +328,8 @@ class Interstitial(Property):
                     os.chdir(cwd)
 
                     output_task3 = os.path.join(
-                        path_to_work, "task.%06d" % (len(dss) + 2)
+                        path_to_work,
+                        "task.%06d" % (len(dss) + 2),  # noqa: UP031
                     )
                     os.makedirs(output_task3, exist_ok=True)
                     os.chdir(output_task3)
@@ -313,11 +338,11 @@ class Interstitial(Property):
                         print(self.insert_ele[0], file=fout)
                     dumpfn(self.supercell, "supercell.json")
                     pos_line[chl] = (
-                        "%.6f" % float(latt_param / 4 / super_latt_param)
+                        f"{float(latt_param / 4 / super_latt_param):.6f}"
                         + " "
-                        + "%.6f" % float(latt_param / 4 / super_latt_param)
+                        + f"{float(latt_param / 4 / super_latt_param):.6f}"
                         + " "
-                        + "%.6f" % float(latt_param / 4 / super_latt_param)
+                        + f"{float(latt_param / 4 / super_latt_param):.6f}"
                         + " "
                         + self.insert_ele[0]
                     )
@@ -345,7 +370,8 @@ class Interstitial(Property):
                                 replace_label = idx
 
                     output_task4 = os.path.join(
-                        path_to_work, "task.%06d" % (len(dss) + 3)
+                        path_to_work,
+                        "task.%06d" % (len(dss) + 3),  # noqa: UP031
                     )
                     os.makedirs(output_task4, exist_ok=True)
                     os.chdir(output_task4)
@@ -354,20 +380,20 @@ class Interstitial(Property):
                         print(self.insert_ele[0], file=fout)
                     dumpfn(self.supercell, "supercell.json")
                     pos_line[chl] = (
-                        "%.6f" % float(latt_param / 3 / super_latt_param)
+                        f"{float(latt_param / 3 / super_latt_param):.6f}"
                         + " "
-                        + "%.6f" % float(latt_param / 3 / super_latt_param)
+                        + f"{float(latt_param / 3 / super_latt_param):.6f}"
                         + " "
-                        + "%.6f" % float(latt_param / 3 / super_latt_param)
+                        + f"{float(latt_param / 3 / super_latt_param):.6f}"
                         + " "
                         + self.insert_ele[0]
                     )
                     pos_line[replace_label] = (
-                        "%.6f" % float(latt_param / 3 * 2 / super_latt_param)
+                        f"{float(latt_param / 3 * 2 / super_latt_param):.6f}"
                         + " "
-                        + "%.6f" % float(latt_param / 3 * 2 / super_latt_param)
+                        + f"{float(latt_param / 3 * 2 / super_latt_param):.6f}"
                         + " "
-                        + "%.6f" % float(latt_param / 3 * 2 / super_latt_param)
+                        + f"{float(latt_param / 3 * 2 / super_latt_param):.6f}"
                         + " "
                         + self.insert_ele[0]
                     )
@@ -379,7 +405,8 @@ class Interstitial(Property):
                     os.chdir(cwd)
 
                     output_task5 = os.path.join(
-                        path_to_work, "task.%06d" % (len(dss) + 4)
+                        path_to_work,
+                        "task.%06d" % (len(dss) + 4),  # noqa: UP031
                     )
                     os.makedirs(output_task5, exist_ok=True)
                     os.chdir(output_task5)
@@ -388,24 +415,20 @@ class Interstitial(Property):
                         print(self.insert_ele[0], file=fout)
                     dumpfn(self.supercell, "supercell.json")
                     pos_line[chl] = (
-                        "%.6f"
-                        % float((latt_param + 2.1 / 2**0.5) / 2 / super_latt_param)
+                        f"{float((latt_param + 2.1 / 2**0.5) / 2 / super_latt_param):.6f}"
                         + " "
-                        + "%.6f"
-                        % float((latt_param - 2.1 / 2**0.5) / 2 / super_latt_param)
+                        + f"{float((latt_param - 2.1 / 2**0.5) / 2 / super_latt_param):.6f}"
                         + " "
-                        + "%.6f" % float(latt_param / 2 / super_latt_param)
+                        + f"{float(latt_param / 2 / super_latt_param):.6f}"
                         + " "
                         + self.insert_ele[0]
                     )
                     pos_line[replace_label] = (
-                        "%.6f"
-                        % float((latt_param - 2.1 / 2**0.5) / 2 / super_latt_param)
+                        f"{float((latt_param - 2.1 / 2**0.5) / 2 / super_latt_param):.6f}"
                         + " "
-                        + "%.6f"
-                        % float((latt_param + 2.1 / 2**0.5) / 2 / super_latt_param)
+                        + f"{float((latt_param + 2.1 / 2**0.5) / 2 / super_latt_param):.6f}"
                         + " "
-                        + "%.6f" % float(latt_param / 2 / super_latt_param)
+                        + f"{float(latt_param / 2 / super_latt_param):.6f}"
                         + " "
                         + self.insert_ele[0]
                     )
@@ -417,7 +440,8 @@ class Interstitial(Property):
                     os.chdir(cwd)
 
                     output_task6 = os.path.join(
-                        path_to_work, "task.%06d" % (len(dss) + 5)
+                        path_to_work,
+                        "task.%06d" % (len(dss) + 5),  # noqa: UP031
                     )
                     os.makedirs(output_task6, exist_ok=True)
                     os.chdir(output_task6)
@@ -426,20 +450,20 @@ class Interstitial(Property):
                         print(self.insert_ele[0], file=fout)
                     dumpfn(self.supercell, "supercell.json")
                     pos_line[chl] = (
-                        "%.6f" % float(latt_param / 2 / super_latt_param)
+                        f"{float(latt_param / 2 / super_latt_param):.6f}"
                         + " "
-                        + "%.6f" % float(latt_param / 2 / super_latt_param)
+                        + f"{float(latt_param / 2 / super_latt_param):.6f}"
                         + " "
-                        + "%.6f" % float((latt_param - 2.1) / 2 / super_latt_param)
+                        + f"{float((latt_param - 2.1) / 2 / super_latt_param):.6f}"
                         + " "
                         + self.insert_ele[0]
                     )
                     pos_line[replace_label] = (
-                        "%.6f" % float(latt_param / 2 / super_latt_param)
+                        f"{float(latt_param / 2 / super_latt_param):.6f}"
                         + " "
-                        + "%.6f" % float(latt_param / 2 / super_latt_param)
+                        + f"{float(latt_param / 2 / super_latt_param):.6f}"
                         + " "
-                        + "%.6f" % float((latt_param + 2.1) / 2 / super_latt_param)
+                        + f"{float((latt_param + 2.1) / 2 / super_latt_param):.6f}"
                         + " "
                         + self.insert_ele[0]
                     )
@@ -456,7 +480,7 @@ class Interstitial(Property):
 
                 if self.inter_param["type"] == "abacus":
                     for ii in range(total_task):
-                        output_task = os.path.join(path_to_work, "task.%06d" % ii)
+                        output_task = os.path.join(path_to_work, "task.%06d" % ii)  # noqa: UP031
                         os.chdir(output_task)
                         abacus.poscar2stru("POSCAR", self.inter_param, "STRU")
                         os.remove("POSCAR")
@@ -465,8 +489,11 @@ class Interstitial(Property):
         return task_list
 
     def post_process(self, task_list):
-        if True:
-            fin1 = open(os.path.join(task_list[0], "..", "element.out"))
+        """Adjust generated LAMMPS atom types for interstitial tasks."""
+        if not task_list:
+            return
+
+        with open(os.path.join(task_list[0], "..", "element.out")) as fin1:
             for ii in task_list:
                 conf = os.path.join(ii, "conf.lmp")
                 inter = os.path.join(ii, "inter.json")
@@ -481,16 +508,15 @@ class Interstitial(Property):
                         type_num = type_map[insert_ele] + 1
                         conf_line[2] = str(len(type_map_list)) + " atom types"
                         conf_line[-2] = (
-                            "%6.d" % int(insert_line.split()[0])
-                            + "%7.d" % type_num
-                            + "%16.10f" % float(insert_line.split()[2])
-                            + "%16.10f" % float(insert_line.split()[3])
-                            + "%16.10f" % float(insert_line.split()[4])
+                            "%6.d" % int(insert_line.split()[0])  # noqa: UP031
+                            + "%7.d" % type_num  # noqa: UP031
+                            + f"{float(insert_line.split()[2]):16.10f}"
+                            + f"{float(insert_line.split()[3]):16.10f}"
+                            + f"{float(insert_line.split()[4]):16.10f}"
                         )
                         with open(conf, "w+") as fout:
                             for jj in conf_line:
                                 print(jj, file=fout)
-            fin1.close()
 
     def task_type(self):
         return self.parameter["type"]
@@ -512,14 +538,14 @@ class Interstitial(Property):
                 idid += 1
                 structure_dir = os.path.basename(ii)
                 task_result = loadfn(all_res[idid])
-                natoms = task_result["atom_numbs"][0]
+                natoms = _total_atom_count(task_result)
                 equi_path = os.path.abspath(
                     os.path.join(
                         os.path.dirname(output_file), "../relaxation/relax_task"
                     )
                 )
                 equi_result = loadfn(os.path.join(equi_path, "result.json"))
-                equi_epa = equi_result["energies"][-1] / equi_result["atom_numbs"][0]
+                equi_epa = equi_result["energies"][-1] / _total_atom_count(equi_result)
                 evac = task_result["energies"][-1] - equi_epa * natoms
 
                 supercell_index = loadfn(os.path.join(ii, "supercell.json"))

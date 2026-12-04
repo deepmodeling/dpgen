@@ -8,28 +8,29 @@ Iter:
 01: calculate model deviations of the rest dataset, pick up data with proper model deviaiton
 02: fp (optional, if the original dataset do not have fp data, same as generator)
 """
+
 import glob
 import logging
 import os
 import queue
 from collections import defaultdict
-from typing import Union
 
 import dpdata
 import numpy as np
-from packaging.version import Version
 
 from dpgen import dlog
 from dpgen.dispatcher.Dispatcher import make_submission
 
 # TODO: maybe the following functions can be moved to dpgen.util
 from dpgen.generator.lib.utils import (
+    check_api_version,
     create_path,
     log_iter,
     make_iter_name,
     record_iter,
 )
 from dpgen.generator.run import (
+    _get_model_suffix,
     data_system_fmt,
     fp_name,
     fp_task_fmt,
@@ -63,7 +64,7 @@ def get_system_cls(jdata):
     return dpdata.System
 
 
-def get_multi_system(path: Union[str, list[str]], jdata: dict) -> dpdata.MultiSystems:
+def get_multi_system(path: str | list[str], jdata: dict) -> dpdata.MultiSystems:
     """Get MultiSystems from a path or list of paths.
 
     Both NumPy and HDF5 formats are supported. For details
@@ -101,6 +102,14 @@ def get_multi_system(path: Union[str, list[str]], jdata: dict) -> dpdata.MultiSy
 
 
 def init_model(iter_index, jdata, mdata):
+    mlp_engine = jdata.get("mlp_engine", "dp")
+    if mlp_engine == "dp":
+        init_model_dp(iter_index, jdata, mdata)
+    else:
+        raise TypeError(f"unsupported engine {mlp_engine}")
+
+
+def init_model_dp(iter_index, jdata, mdata):
     training_init_model = jdata.get("training_init_model", False)
     if not training_init_model:
         return
@@ -114,7 +123,7 @@ def init_model(iter_index, jdata, mdata):
         iter0_models += [os.path.abspath(ii) for ii in model_is]
     numb_models = jdata["numb_models"]
     assert numb_models == len(iter0_models), (
-        "training_iter0_model_path should be provided, and the number of models should be equal to %d"
+        "training_iter0_model_path should be provided, and the number of models should be equal to %d"  # noqa: UP031
         % numb_models
     )
     work_path = os.path.join(make_iter_name(iter_index), train_name)
@@ -185,7 +194,9 @@ def make_model_devi(iter_index, jdata, mdata):
     # link the model
     train_path = os.path.join(iter_name, train_name)
     train_path = os.path.abspath(train_path)
-    models = glob.glob(os.path.join(train_path, "graph*pb"))
+    suffix = _get_model_suffix(jdata)
+    models = glob.glob(os.path.join(train_path, f"graph*{suffix}"))
+
     for mm in models:
         model_name = os.path.basename(mm)
         os.symlink(mm, os.path.join(work_path, model_name))
@@ -209,7 +220,9 @@ def run_model_devi(iter_index, jdata, mdata):
     commands = []
     run_tasks = ["."]
     # get models
-    models = glob.glob(os.path.join(work_path, "graph*pb"))
+    suffix = _get_model_suffix(jdata)
+    models = glob.glob(os.path.join(work_path, f"graph*{suffix}"))
+    assert len(models) > 0, "No model file found."
     model_names = [os.path.basename(ii) for ii in models]
     task_model_list = []
     for ii in model_names:
@@ -251,27 +264,23 @@ def run_model_devi(iter_index, jdata, mdata):
         commands.append(command_true_error)
         backward_files.append(true_error_file_name)
 
-    api_version = mdata.get("api_version", "1.0")
-    if Version(api_version) < Version("1.0"):
-        raise RuntimeError(
-            "API version %s has been removed. Please upgrade to 1.0." % api_version
-        )
+    ### Submit jobs
+    check_api_version(mdata)
 
-    elif Version(api_version) >= Version("1.0"):
-        submission = make_submission(
-            mdata["model_devi_machine"],
-            mdata["model_devi_resources"],
-            commands=commands,
-            work_path=work_path,
-            run_tasks=run_tasks,
-            group_size=model_devi_group_size,
-            forward_common_files=model_names,
-            forward_files=forward_files,
-            backward_files=backward_files,
-            outlog="model_devi.log",
-            errlog="model_devi.log",
-        )
-        submission.run_submission()
+    submission = make_submission(
+        mdata["model_devi_machine"],
+        mdata["model_devi_resources"],
+        commands=commands,
+        work_path=work_path,
+        run_tasks=run_tasks,
+        group_size=model_devi_group_size,
+        forward_common_files=model_names,
+        forward_files=forward_files,
+        backward_files=backward_files,
+        outlog="model_devi.log",
+        errlog="model_devi.log",
+    )
+    submission.run_submission()
 
 
 def post_model_devi(iter_index, jdata, mdata):
@@ -336,10 +345,11 @@ def post_model_devi(iter_index, jdata, mdata):
                             "reach a place that should NOT be reached..."
                         )
     else:
-        with open(os.path.join(work_path, detail_file_name)) as f, open(
-            os.path.join(work_path, true_error_file_name)
-        ) as f_err:
-            for line, line_err in zip(f, f_err):
+        with (
+            open(os.path.join(work_path, detail_file_name)) as f,
+            open(os.path.join(work_path, true_error_file_name)) as f_err,
+        ):
+            for line, line_err in zip(f, f_err, strict=True):
                 if line.startswith("# data.rest.old"):
                     name = (line.split()[1]).split("/")[-1]
                 elif line.startswith("#"):
@@ -389,9 +399,7 @@ def post_model_devi(iter_index, jdata, mdata):
     fp_sum = sum(counter.values())
     for cc_key, cc_value in counter.items():
         dlog.info(
-            "{:9s} : {:6d} in {:6d} {:6.2f} %".format(
-                cc_key, cc_value, fp_sum, cc_value / fp_sum * 100
-            )
+            f"{cc_key:9s} : {cc_value:6d} in {fp_sum:6d} {cc_value / fp_sum * 100:6.2f} %"
         )
 
     if counter["candidate"] == 0 and counter["failed"] > 0:
@@ -544,18 +552,20 @@ def run_iter(param_file, machine_file):
         with open(record) as frec:
             for line in frec:
                 iter_rec = [int(x) for x in line.split()]
-        dlog.info("continue from iter %03d task %02d" % (iter_rec[0], iter_rec[1]))
+        dlog.info("continue from iter %03d task %02d" % (iter_rec[0], iter_rec[1]))  # noqa: UP031
 
     cont = True
     ii = -1
     while cont:
         ii += 1
+        if ii < iter_rec[0]:
+            continue
         iter_name = make_iter_name(ii)
         sepline(iter_name, "=")
         for jj in range(numb_task):
             if ii * max_tasks + jj <= iter_rec[0] * max_tasks + iter_rec[1]:
                 continue
-            task_name = "task %02d" % jj
+            task_name = "task %02d" % jj  # noqa: UP031
             sepline(f"{iter_name} {task_name}", "-")
             jdata["model_devi_jobs"] = [{} for _ in range(ii + 1)]
             if ii == 0 and jj < 6 and (jj >= 3 or not jdata.get("init_data_sys", [])):
@@ -606,7 +616,7 @@ def run_iter(param_file, machine_file):
                 else:
                     post_fp(ii, jdata)
             else:
-                raise RuntimeError("unknown task %d, something wrong" % jj)
+                raise RuntimeError("unknown task %d, something wrong" % jj)  # noqa: UP031
             record_iter(record, ii, jj)
 
 

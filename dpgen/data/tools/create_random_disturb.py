@@ -3,6 +3,7 @@
 import argparse
 import glob
 import os
+import subprocess
 
 import ase.io
 import numpy as np
@@ -20,8 +21,10 @@ def create_disturbs_atomsk(fin, nfile, dmax=1.0, ofmt="lmp"):
     # constant value of dmax for atomsk
     for i in range(1, nfile + 1):
         fout = fin + str(i) + "." + ofmt
-        cmd = "atomsk " + fin + " -disturb " + str(dmax) + " -wrap -ow " + fout
-        os.system(cmd)
+        subprocess.run(
+            ["atomsk", fin, "-disturb", str(dmax), "-wrap", "-ow", fout],
+            check=True,
+        )
     return
 
 
@@ -31,10 +34,15 @@ def random_range(a, b, ndata=1):
 
 
 def gen_random_disturb(dmax, a, b, dstyle="uniform"):
+    """Generate a random three-dimensional displacement vector.
+
+    For ``normal`` disturbances, the requested maximum displacement scales a
+    zero-centered normal variate with standard deviation 0.5.
+    """
     d0 = np.random.rand(3) * (b - a) + a
     dnorm = np.linalg.norm(d0)
     if dstyle == "normal":
-        dmax = np.random.standard_normal(0, 0.5) * dmax
+        dmax = np.random.normal(loc=0.0, scale=0.5) * dmax
     elif dstyle == "constant":
         pass
     else:
@@ -74,12 +82,12 @@ def create_disturbs_ase(
             dpos[i, :] = dr
             if write_d:
                 dnorm = np.linalg.norm(dr)
-                fw.write("%d\t%f\t%f\t%f\t%f\n" % (i + 1, dr[0], dr[1], dr[2], dnorm))
+                fw.write("%d\t%f\t%f\t%f\t%f\n" % (i + 1, dr[0], dr[1], dr[2], dnorm))  # noqa: UP031
                 fw.flush()
         pos = pos0 + dpos
         atoms_d.set_positions(pos)
         fout = fin + str(fid) + "." + ofmt
-        print("Creating %s ..." % fout)
+        print(f"Creating {fout} ...")
         if ofmt in ["lmp", "lammps_data"]:
             # for lammps, use my personal output functions
             io_lammps.ase2lammpsdata(atoms_d, fout)
@@ -136,7 +144,7 @@ def create_disturbs_ase_dev(
             dpos[i, :] = dr
             if write_d:
                 dnorm = np.linalg.norm(dr)
-                fw.write("%d\t%f\t%f\t%f\t%f\n" % (i + 1, dr[0], dr[1], dr[2], dnorm))
+                fw.write("%d\t%f\t%f\t%f\t%f\n" % (i + 1, dr[0], dr[1], dr[2], dnorm))  # noqa: UP031
                 fw.flush()
 
         # random flux for volumes
@@ -158,7 +166,7 @@ def create_disturbs_ase_dev(
 
         # Writing it
         fout = fin + str(fid) + "." + ofmt
-        print("Creating %s ..." % fout)
+        print(f"Creating {fout} ...")
         if ofmt in ["lmp", "lammps_data"]:
             # for lammps, use my personal output functions
             io_lammps.ase2lammpsdata(atoms_d, fout=fout)
@@ -192,6 +200,7 @@ def create_disturbs_abacus_dev(
     stru = get_abacus_STRU(fin)
     natoms = sum(stru["atom_numbs"])
     cell0 = stru["cells"]
+    stru["masses"] = stru["atom_masses"]  # in dpdata, it is masses that should be used.
 
     # creat nfile ofmt files.
     for fid in range(1, nfile + 1):
@@ -207,7 +216,7 @@ def create_disturbs_abacus_dev(
             dpos[i, :] = dr
             if write_d:
                 dnorm = np.linalg.norm(dr)
-                fw.write("%d\t%f\t%f\t%f\t%f\n" % (i + 1, dr[0], dr[1], dr[2], dnorm))
+                fw.write("%d\t%f\t%f\t%f\t%f\n" % (i + 1, dr[0], dr[1], dr[2], dnorm))  # noqa: UP031
                 fw.flush()
 
         # random flux for volumes
@@ -230,7 +239,7 @@ def create_disturbs_abacus_dev(
 
         # Writing it
         fout = fin + str(fid) + "." + ofmt
-        print("Creating %s ..." % fout)
+        print(f"Creating {fout} ...")
         ret = make_abacus_scf_stru(
             stru_d, stru_d["pp_files"], stru_d["orb_files"], stru_d["dpks_descriptor"]
         )

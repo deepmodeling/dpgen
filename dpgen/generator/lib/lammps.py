@@ -49,7 +49,7 @@ def make_lammps_input(
         raise RuntimeError(
             "the frame style ele_temp and atom style ele_temp should not be set at the same time"
         )
-    ret = "variable        NSTEPS          equal %d\n" % nsteps
+    ret = "variable        NSTEPS          equal %d\n" % nsteps  # noqa: UP031
     if nbeads is not None:
         if nbeads <= 0:
             raise ValueError(
@@ -58,21 +58,21 @@ def make_lammps_input(
         power = 1
         while power < nbeads:
             power *= 10
-        ret += "variable        ibead           uloop %d pad\n" % (power - 1)
-    if nbeads is not None:
+        ret += "variable        ibead           uloop %d pad\n" % (power - 1)  # noqa: UP031
+    if nbeads is not None or jdata.get("model_format") == "pt2":
         ret += "atom_modify        map yes\n"
-    ret += "variable        THERMO_FREQ     equal %d\n" % trj_freq
-    ret += "variable        DUMP_FREQ       equal %d\n" % trj_freq
-    ret += "variable        TEMP            equal %f\n" % temp
+    ret += "variable        THERMO_FREQ     equal %d\n" % trj_freq  # noqa: UP031
+    ret += "variable        DUMP_FREQ       equal %d\n" % trj_freq  # noqa: UP031
+    ret += f"variable        TEMP            equal {temp:f}\n"
     if nbeads is not None:
         ret += "variable        TEMP_NBEADS            equal %f\n" % (temp * nbeads)
     if ele_temp_f is not None:
-        ret += "variable        ELE_TEMP        equal %f\n" % ele_temp_f
+        ret += f"variable        ELE_TEMP        equal {ele_temp_f:f}\n"
     if ele_temp_a is not None:
-        ret += "variable        ELE_TEMP        equal %f\n" % ele_temp_a
-    ret += "variable        PRES            equal %f\n" % pres
-    ret += "variable        TAU_T           equal %f\n" % tau_t
-    ret += "variable        TAU_P           equal %f\n" % tau_p
+        ret += f"variable        ELE_TEMP        equal {ele_temp_a:f}\n"
+    ret += f"variable        PRES            equal {pres:f}\n"
+    ret += f"variable        TAU_T           equal {tau_t:f}\n"
+    ret += f"variable        TAU_P           equal {tau_p:f}\n"
     ret += "\n"
     ret += "units           metal\n"
     if nopbc:
@@ -82,47 +82,82 @@ def make_lammps_input(
     ret += "atom_style      atomic\n"
     ret += "\n"
     ret += "neighbor        1.0 bin\n"
+
+    # Build neigh_modify command with applicable options
+    neigh_modify_one = jdata.get("lmp_neigh_modify_one")
+    neigh_modify_options = []
     if neidelay is not None:
-        ret += "neigh_modify    delay %d\n" % neidelay
+        neigh_modify_options.append(f"delay {neidelay}")
+    if neigh_modify_one is not None:
+        neigh_modify_options.append(f"one {neigh_modify_one}")
+
+    if neigh_modify_options:
+        ret += f"neigh_modify    {' '.join(neigh_modify_options)}\n"
     ret += "\n"
     ret += "box          tilt large\n"
     if nbeads is None:
-        ret += (
-            'if "${restart} > 0" then "read_restart dpgen.restart.*" else "read_data %s"\n'
-            % conf_file
-        )
+        ret += f'if "${{restart}} > 0" then "read_restart dpgen.restart.*" else "read_data {conf_file}"\n'
     else:
-        ret += (
-            'if "${restart} > 0" then "read_restart dpgen.restart${ibead}.*" else "read_data %s"\n'
-            % conf_file
-        )
+        ret += f'if "${{restart}} > 0" then "read_restart dpgen.restart${{ibead}}.*" else "read_data {conf_file}"\n'
     ret += "change_box   all triclinic\n"
     for jj in range(len(mass_map)):
-        ret += "mass            %d %f\n" % (jj + 1, mass_map[jj])
+        ret += "mass            %d %f\n" % (jj + 1, mass_map[jj])  # noqa: UP031
     graph_list = ""
     for ii in graphs:
         graph_list += ii + " "
+
+    # Check if D3 dispersion is configured
+    lmp_d3 = jdata.get("lmp_d3", {})
+    d3_enabled = lmp_d3.get("enable", False) if lmp_d3 else False
+
+    if d3_enabled:
+        # Build D3 parameter string from validated arguments
+        d3_params = f"{lmp_d3['damping_function']} {lmp_d3['functional']} {lmp_d3['cutoff']} {lmp_d3['cn_cutoff']}"
+
     if Version(deepmd_version) < Version("1"):
         # 0.x
-        ret += "pair_style      deepmd %s ${THERMO_FREQ} model_devi.out\n" % graph_list
+        if d3_enabled:
+            ret += f"pair_style      hybrid/overlay deepmd {graph_list} ${{THERMO_FREQ}} model_devi.out dispersion/d3 {d3_params}\n"
+        else:
+            ret += (
+                f"pair_style      deepmd {graph_list} ${{THERMO_FREQ}} model_devi.out\n"
+            )
     else:
         # 1.x
         keywords = ""
         if jdata.get("use_clusters", False):
             keywords += "atomic "
         if jdata.get("use_relative", False):
-            keywords += "relative %s " % jdata["epsilon"]
+            keywords += "relative {} ".format(jdata["epsilon"])
         if jdata.get("use_relative_v", False):
-            keywords += "relative_v %s " % jdata["epsilon_v"]
+            keywords += "relative_v {} ".format(jdata["epsilon_v"])
         if ele_temp_f is not None:
             keywords += "fparam ${ELE_TEMP}"
         if ele_temp_a is not None:
             keywords += "aparam ${ELE_TEMP}"
-        if nbeads is None:
-            ret += f"pair_style      deepmd {graph_list} out_freq ${{THERMO_FREQ}} out_file model_devi.out {keywords}\n"
+
+        if d3_enabled:
+            # Use hybrid/overlay with D3
+            if nbeads is None:
+                ret += f"pair_style      hybrid/overlay deepmd {graph_list} out_freq ${{THERMO_FREQ}} out_file model_devi.out {keywords} dispersion/d3 {d3_params}\n"
+            else:
+                ret += f"pair_style      hybrid/overlay deepmd {graph_list} out_freq ${{THERMO_FREQ}} out_file model_devi${{ibead}}.out {keywords} dispersion/d3 {d3_params}\n"
         else:
-            ret += f"pair_style      deepmd {graph_list} out_freq ${{THERMO_FREQ}} out_file model_devi${{ibead}}.out {keywords}\n"
-    ret += "pair_coeff      * *\n"
+            # Standard deepmd only
+            if nbeads is None:
+                ret += f"pair_style      deepmd {graph_list} out_freq ${{THERMO_FREQ}} out_file model_devi.out {keywords}\n"
+            else:
+                ret += f"pair_style      deepmd {graph_list} out_freq ${{THERMO_FREQ}} out_file model_devi${{ibead}}.out {keywords}\n"
+
+    # Use DP-GEN's LAMMPS type order when it is available. Direct callers that
+    # omit type_map retain the historical bare pair_coeff behavior.
+    type_map_str = " ".join(jdata.get("type_map", []))
+    type_map_args = f" {type_map_str}" if type_map_str else ""
+    if d3_enabled:
+        ret += f"pair_coeff      * * deepmd{type_map_args}\n"
+        ret += f"pair_coeff      * * dispersion/d3 {type_map_str}\n"
+    else:
+        ret += f"pair_coeff      * *{type_map_args}\n"
     ret += "\n"
     ret += "thermo_style    custom step temp pe ke etotal press vol lx ly lz xy xz yz\n"
     ret += "thermo          ${THERMO_FREQ}\n"
@@ -147,12 +182,12 @@ def make_lammps_input(
     if pka_e is None:
         if nbeads is None:
             ret += (
-                'if "${restart} == 0" then "velocity        all create ${TEMP} %d"'
+                'if "${restart} == 0" then "velocity        all create ${TEMP} %d"'  # noqa: UP031
                 % (random.randrange(max_seed - 1) + 1)
             )
         else:
             ret += (
-                'if "${restart} == 0" then "velocity        all create ${TEMP_NBEADS} %d"'
+                'if "${restart} == 0" then "velocity        all create ${TEMP_NBEADS} %d"'  # noqa: UP031
                 % (random.randrange(max_seed - 1) + 1)
             )
     else:
@@ -169,17 +204,13 @@ def make_lammps_input(
         pka_vec = _sample_sphere()
         pka_vec *= pka_vn
         ret += "group           first id 1\n"
-        ret += 'if "${{restart}} == 0" then "velocity        first set {:f} {:f} {:f}"\n'.format(
-            pka_vec[0],
-            pka_vec[1],
-            pka_vec[2],
-        )
+        ret += f'if "${{restart}} == 0" then "velocity        first set {pka_vec[0]:f} {pka_vec[1]:f} {pka_vec[2]:f}"\n'
         ret += "fix	       2 all momentum 1 linear 1 1 1\n"
     ret += "\n"
     if ensemble.split("-")[0] == "npt":
         assert pres is not None
         if nopbc:
-            raise RuntimeError("ensemble %s is conflicting with nopbc" % ensemble)
+            raise RuntimeError(f"ensemble {ensemble} is conflicting with nopbc")
     if nbeads is None:
         if ensemble == "npt" or ensemble == "npt-i" or ensemble == "npt-iso":
             ret += "fix             1 all npt temp ${TEMP} ${TEMP} ${TAU_T} iso ${PRES} ${PRES} ${TAU_P}\n"
@@ -212,7 +243,7 @@ def make_lammps_input(
         ret += "velocity        all zero linear\n"
         ret += "fix             fm all momentum 1 linear 1 1 1\n"
     ret += "\n"
-    ret += "timestep        %f\n" % dt
+    ret += f"timestep        {dt:f}\n"
     ret += "run             ${NSTEPS} upto\n"
     return ret
 
