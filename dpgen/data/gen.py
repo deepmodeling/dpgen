@@ -215,7 +215,8 @@ def poscar_scale_direct(str_in, scale):
     return lines
 
 
-def poscar_scale_cartesian(str_in, scale):
+def poscar_scale_cartesian(str_in, scale, coordinate_start=8):
+    """Scale Cartesian coordinates while preserving Selective Dynamics flags."""
     lines = str_in.copy()
     numb_atoms = poscar_natoms(lines)
     # scale box
@@ -225,23 +226,48 @@ def poscar_scale_cartesian(str_in, scale):
         boxv = np.array(boxv) * scale
         lines[ii] = f"{boxv[0]:.16e} {boxv[1]:.16e} {boxv[2]:.16e}\n"
     # scale coord
-    for ii in range(8, 8 + numb_atoms):
-        cl = lines[ii].split()
-        cv = [float(ii) for ii in cl]
+    for ii in range(coordinate_start, coordinate_start + numb_atoms):
+        fields = lines[ii].split()
+        cv = [float(value) for value in fields[:3]]
         cv = np.array(cv) * scale
-        lines[ii] = f"{cv[0]:.16e} {cv[1]:.16e} {cv[2]:.16e}\n"
+        suffix = f" {' '.join(fields[3:])}" if len(fields) > 3 else ""
+        lines[ii] = f"{cv[0]:.16e} {cv[1]:.16e} {cv[2]:.16e}{suffix}\n"
     return lines
 
 
 def poscar_scale(poscar_in, poscar_out, scale):
     with open(poscar_in) as fin:
         lines = list(fin)
-    if "D" == lines[7][0] or "d" == lines[7][0]:
-        lines = poscar_scale_direct(lines, scale)
-    elif "C" == lines[7][0] or "c" == lines[7][0]:
-        lines = poscar_scale_cartesian(lines, scale)
+
+    # VASP interprets a negative line-2 factor as the target cell volume;
+    # convert it to the equivalent positive linear scaling factor first so both
+    # Direct and Cartesian scaling scale volume by scale**3 consistently.
+    pscale = float(lines[1])
+    if pscale < 0:
+        cell = np.array([[float(x) for x in lines[ii].split()] for ii in range(2, 5)])
+        cell_vol = abs(np.linalg.det(cell))
+        if cell_vol <= 0:
+            raise RuntimeError("POSCAR lattice vectors have zero volume")
+        lines[1] = f"{(abs(pscale) / cell_vol) ** (1.0 / 3.0):.16e}\n"
+
+    # Determine if "Selective dynamics" is present
+    if lines[7].strip().lower().startswith("s"):
+        coord_type_line = 8  # If present, coordinates type is on line 9
     else:
-        raise RuntimeError(f"Unknow poscar style at line 7: {lines[7]}")
+        coord_type_line = 7  # If not, coordinates type is on line 8
+
+    # Process according to the coordinate type (VASP accepts C/c/K/k for Cartesian)
+    coord_type = lines[coord_type_line].strip().lower()
+    if coord_type.startswith("d"):
+        lines = poscar_scale_direct(lines, scale)
+    elif coord_type.startswith(("c", "k")):
+        lines = poscar_scale_cartesian(lines, scale, coord_type_line + 1)
+    else:
+        raise RuntimeError(
+            f"Unknown poscar style at line {coord_type_line + 1}: {lines[coord_type_line]}"
+        )
+
+    # Write scaled positions back to output file
     with open(poscar_out, "w") as fout:
         fout.write("".join(lines))
 

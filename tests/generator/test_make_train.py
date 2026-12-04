@@ -701,6 +701,94 @@ class TestMakeTrain(unittest.TestCase):
         # remove testing dirs
         shutil.rmtree("iter.000000")
 
+    def test_training_reuse_decay_steps(self):
+        """Override decay_steps only when training_reuse_decay_steps is configured."""
+        from dpgen.generator.arginfo import run_jdata_arginfo
+        from dpgen.generator.run import _prepare_training_input
+        from dpgen.util import normalize
+
+        # Strict schema validation must accept training_reuse_decay_steps.
+        arginfo = run_jdata_arginfo()
+        with open(param_file_v1) as fp:
+            schema_jdata = json.load(fp)
+        schema_jdata["training_reuse_decay_steps"] = 1000
+        normalized = normalize(arginfo, schema_jdata)
+        self.assertEqual(normalized["training_reuse_decay_steps"], 1000)
+
+        def make_input():
+            return {
+                "model": {},
+                "learning_rate": {"start_lr": 1e-3, "decay_steps": 5000},
+                "loss": {"start_pref_e": 0.02, "start_pref_f": 1000},
+                "training": {
+                    "training_data": {"systems": [], "batch_size": "auto"},
+                    "numb_steps": 10000,
+                },
+            }
+
+        # Omitting training_reuse_decay_steps preserves the template schedule.
+        preserved = make_input()
+        _prepare_training_input(
+            preserved,
+            "2.0.0",
+            ["sys0", "sys1"],
+            [1, 1],
+            ["H"],
+            0,
+            1,
+            1,
+            4000,
+            0.5,
+            1,
+            1e-4,
+            0.1,
+            100,
+        )
+        self.assertEqual(preserved["learning_rate"]["decay_steps"], 5000)
+
+        # Providing training_reuse_decay_steps overrides decay_steps in reuse iterations.
+        overridden = make_input()
+        _prepare_training_input(
+            overridden,
+            "2.0.0",
+            ["sys0", "sys1"],
+            [1, 1],
+            ["H"],
+            0,
+            1,
+            1,
+            4000,
+            0.5,
+            1,
+            1e-4,
+            0.1,
+            100,
+            training_reuse_decay_steps=1000,
+        )
+        self.assertEqual(overridden["learning_rate"]["decay_steps"], 1000)
+
+        # Templates omitting learning_rate (DeePMD-kit v3) must not raise KeyError.
+        omitted_lr = make_input()
+        omitted_lr.pop("learning_rate")
+        _prepare_training_input(
+            omitted_lr,
+            "3.1.0",
+            ["sys0", "sys1"],
+            [1, 1],
+            ["H"],
+            0,
+            1,
+            1,
+            4000,
+            0.5,
+            1,
+            None,
+            0.1,
+            100,
+            training_reuse_decay_steps=1000,
+        )
+        self.assertEqual(omitted_lr["learning_rate"]["decay_steps"], 1000)
+
 
 if __name__ == "__main__":
     unittest.main()

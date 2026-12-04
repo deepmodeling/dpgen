@@ -342,6 +342,10 @@ class TestMakeModelDevi(unittest.TestCase):
                 model_devi_array,
                 fmt="%.12e",
             )
+        # The relative-force normalization output is not a PIMD bead file.
+        # It must not be matched by the bead-file discovery regex.
+        with open(os.path.join(path, "model_devi_avgf.out"), "w") as fp:
+            fp.write("this file is intentionally not numeric\n")
         _read_model_devi_file(path)
         model_devi_out = np.loadtxt(os.path.join(path, "model_devi.out"))
         traj_files = glob.glob(os.path.join(path, "traj/*.lammpstrj"))
@@ -358,6 +362,29 @@ class TestMakeModelDevi(unittest.TestCase):
             self.assertTrue(
                 os.path.isfile(os.path.join(path, f"traj/{istep}.lammpstrj"))
             )
+
+    def test_read_model_devi_file_ignores_auxiliary_outputs(self):
+        """Standard MD ignores model_devi_avgf.out and non-bead numeric-prefix files."""
+        with tempfile.TemporaryDirectory() as path:
+            expected = np.array(
+                [
+                    [0, 0.01, 0, 0, 0.02, 0, 0],
+                    [10, 0.03, 0, 0, 0.04, 0, 0],
+                ]
+            )
+            np.savetxt(os.path.join(path, "model_devi.out"), expected, fmt="%.12e")
+            for aux in ("model_devi_avgf.out", "model_devi1_backup.out"):
+                with open(os.path.join(path, aux), "w") as fp:
+                    fp.write("this file is intentionally not numeric\n")
+            actual = _read_model_devi_file(path)
+            np.testing.assert_array_almost_equal(actual, expected)
+
+    def test_read_model_devi_file_missing(self):
+        with tempfile.TemporaryDirectory() as path:
+            with self.assertRaisesRegex(
+                FileNotFoundError, "No model deviation output found"
+            ):
+                _read_model_devi_file(path)
 
     def test_read_model_devi_file_keeps_last_row_per_timestep(self):
         """Intermediate model evaluations must not select stale structures."""

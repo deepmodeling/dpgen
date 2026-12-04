@@ -35,6 +35,7 @@ _FP_CONFIG = {
         "source": "output",
         "type_map": True,
         "multi": True,
+        "unconverged_marker": "SCF run NOT converged",
     },
     "pwmat": {
         "format": "pwmat/output",
@@ -97,10 +98,22 @@ def post_fp_dpdata(work_path: str, jdata: dict) -> None:
 
     for system_index, tasks in _group_fp_tasks(work_path).items():
         all_sys = None
+        unconverged_marker = config.get("unconverged_marker")
+        fail_log_path = os.path.join(work_path, f"{system_index}.fp-fail.log")
         for task in tasks:
             source = _source_for_task(config, task, jdata)
             if source is None:
                 continue
+            if unconverged_marker and os.path.isfile(source):
+                with open(source, errors="replace") as file:
+                    if unconverged_marker in file.read():
+                        # Skip explicitly unconverged outputs before dpdata parsing and
+                        # record them so users can inspect which FP tasks failed SCF.
+                        with open(fail_log_path, "a") as log_file:
+                            log_file.write(
+                                f"Skipping file {source} due to {unconverged_marker}\n"
+                            )
+                        continue
 
             system = dpdata.LabeledSystem(source, fmt=output_fmt, type_map=type_map)
             nframes = len(system)
