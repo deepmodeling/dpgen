@@ -10,6 +10,7 @@ import numpy as np
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
 
 from dpgen.generator.run import (
+    _make_fp_vasp_inner,
     _normalize_model_devi_recovery,
     _read_model_devi_file,
     _recovery_task_report,
@@ -33,6 +34,18 @@ ITEM: ATOMS id type x y z fx fy fz
 """
 
 MISMATCHED_TYPE_DUMP = DUMP.replace("2 1 1 0 0 0 0 0", "2 2 1 0 0 0 0 0")
+TEMPLATE_NO_FORCE_DUMP = """ITEM: TIMESTEP
+0
+ITEM: NUMBER OF ATOMS
+2
+ITEM: BOX BOUNDS pp pp pp
+0 5
+0 5
+0 5
+ITEM: ATOMS id type x y z
+1 1 0 0 0
+2 1 1 0 0
+"""
 
 
 class TestModelDeviRecovery(unittest.TestCase):
@@ -45,6 +58,10 @@ class TestModelDeviRecovery(unittest.TestCase):
         with self.assertRaises(ValueError):
             _normalize_model_devi_recovery(
                 {"model_devi_recovery": {"max_failed_ratio": 2}}
+            )
+        with self.assertRaises(ValueError):
+            _normalize_model_devi_recovery(
+                {"model_devi_recovery": {"max_failed_ratio": True}}
             )
         with self.assertRaisesRegex(ValueError, "lammps"):
             _normalize_model_devi_recovery(
@@ -282,6 +299,118 @@ class TestModelDeviRecovery(unittest.TestCase):
             }
         )
         self.assertEqual(result, {"task.000.000000": 5, "task.001.000000": 7})
+
+    def test_task_report_accepts_template_dump_without_forces(self):
+        with tempfile.TemporaryDirectory() as root:
+            task = Path(root) / "task.000.000000"
+            (task / "traj").mkdir(parents=True)
+            (task / "traj" / "0.lammpstrj").write_text(TEMPLATE_NO_FORCE_DUMP)
+            np.savetxt(
+                task / "model_devi.out",
+                np.asarray([[0, 0.1, 0, 0, 0.2, 0, 0]]),
+            )
+            ok_report = _recovery_task_report(task, False, False, require_forces=False)
+            self.assertEqual(ok_report["status"], "completed")
+            self.assertEqual(ok_report["valid_steps"], [0])
+
+            strict_report = _recovery_task_report(
+                task, False, False, require_forces=True
+            )
+            self.assertEqual(strict_report["status"], "failed")
+            self.assertEqual(strict_report["invalid_frames"], 1)
+
+    def test_merged_traj_recovery_end_to_end_through_make_fp(self):
+        with tempfile.TemporaryDirectory() as root:
+            previous = Path.cwd()
+            try:
+                os.chdir(root)
+                iteration = Path("iter.000000")
+                modd_path = iteration / "01.model_devi"
+                fp_path = iteration / "02.fp"
+                fp_path.mkdir(parents=True)
+                missing_task = modd_path / "task.000.000000"
+                salvaged_task = modd_path / "task.000.000001"
+                missing_task.mkdir(parents=True)
+                salvaged_task.mkdir(parents=True)
+                (salvaged_task / "job.json").write_text("{}\n")
+                truncated_tail = "ITEM: TIMESTEP\n10\nITEM: NUMBER OF ATOMS\n2\n"
+                (salvaged_task / "all.lammpstrj").write_text(DUMP + truncated_tail)
+                np.savetxt(
+                    salvaged_task / "model_devi.out",
+                    np.asarray(
+                        [
+                            [0, 0.1, 0, 0, 0.2, 0, 0],
+                            [10, 0.1, 0, 0, 0.2, 0, 0],
+                        ]
+                    ),
+                )
+                jdata = {
+                    "model_devi_merge_traj": True,
+                    "model_devi_jobs": [{"trj_freq": 10}],
+                    "model_devi_recovery": {
+                        "enabled": True,
+                        "max_failed_tasks": 2,
+                        "max_failed_ratio": 1.0,
+                        "salvage_prefix": True,
+                    },
+                }
+                post_model_devi(0, jdata, {})
+                fp_tasks = _make_fp_vasp_inner(
+                    0,
+                    str(modd_path),
+                    str(fp_path),
+                    0,
+                    1.0,
+                    2.0,
+                    0.1,
+                    0.5,
+                    1,
+                    5,
+                    [],
+                    ["H"],
+                    jdata,
+                )
+                self.assertEqual(len(fp_tasks), 1)
+                self.assertTrue((Path(fp_tasks[0]) / "POSCAR").is_file())
+            finally:
+                os.chdir(previous)
+
+    def test_relative_force_normalization_respects_recovery_allow_list(self):
+        force_dump = DUMP.replace("1 1 0 0 0 0 0 0", "1 1 0 0 0 3 4 0")
+        for merged in (False, True):
+            with self.subTest(merged=merged), tempfile.TemporaryDirectory() as root:
+                iteration = Path(root) / "iter.000000"
+                task = iteration / "01.model_devi" / "task.000.000000"
+                task.mkdir(parents=True)
+                if merged:
+                    (task / "all.lammpstrj").write_text(
+                        force_dump + "ITEM: TIMESTEP\n10\nITEM: NUMBER OF ATOMS\n"
+                    )
+                else:
+                    (task / "traj").mkdir()
+                    (task / "traj" / "0.lammpstrj").write_text(force_dump)
+                    (task / "traj" / "10.lammpstrj").write_text("corrupt dump\n")
+                np.savetxt(
+                    task / "model_devi.out",
+                    np.asarray(
+                        [
+                            [0, 0.1, 0, 0, 0.2, 0.2, 0.2],
+                            [10, 0.1, 0, 0, 0.2, 0.2, 0.2],
+                        ]
+                    ),
+                )
+                (iteration / "exploration_report.json").write_text(
+                    json.dumps({"tasks": [{"task": task.name, "valid_steps": [0]}]})
+                )
+                result = _read_model_devi_file(
+                    str(task),
+                    model_devi_f_avg_relative=True,
+                    model_devi_merge_traj=merged,
+                )
+                self.assertEqual(result.shape, (1, 7))
+                # RMS force across 2 atoms with |f0|=5, |f1|=0 is sqrt(25/2).
+                expected_avg_f = np.sqrt(12.5)
+                self.assertAlmostEqual(float(result[0, 4]), 0.2 / expected_avg_f)
 
 
 if __name__ == "__main__":
