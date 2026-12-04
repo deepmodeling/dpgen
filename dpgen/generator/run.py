@@ -1111,7 +1111,9 @@ def _prepare_training_input(
             jinput["learning_rate"]["start_lr"] = training_reuse_start_lr
         # Preserve the template decay schedule unless an explicit reuse override is set.
         if training_reuse_decay_steps is not None:
-            jinput["learning_rate"]["decay_steps"] = training_reuse_decay_steps
+            jinput.setdefault("learning_rate", {})["decay_steps"] = (
+                training_reuse_decay_steps
+            )
 
 
 def make_train_dp(iter_index, jdata, mdata):

@@ -767,6 +767,28 @@ class TestMakeTrain(unittest.TestCase):
         )
         self.assertEqual(overridden["learning_rate"]["decay_steps"], 1000)
 
+        # Templates omitting learning_rate (DeePMD-kit v3) must not raise KeyError.
+        omitted_lr = make_input()
+        omitted_lr.pop("learning_rate")
+        _prepare_training_input(
+            omitted_lr,
+            "3.1.0",
+            ["sys0", "sys1"],
+            [1, 1],
+            ["H"],
+            0,
+            1,
+            1,
+            4000,
+            0.5,
+            1,
+            None,
+            0.1,
+            100,
+            training_reuse_decay_steps=1000,
+        )
+        self.assertEqual(omitted_lr["learning_rate"]["decay_steps"], 1000)
+
 
 if __name__ == "__main__":
     unittest.main()
