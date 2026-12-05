@@ -112,10 +112,9 @@ def make_abacus_scf_input(fp_params, extra_file_path=""):
             )
             ret += "mixing_beta {:f}\n".format(fp_params["mixing_beta"])
         elif key == "symmetry":
-            fp_params["symmetry"] = _parse_abacus_binary(
-                fp_params["symmetry"], "symmetry"
-            )
-            ret += "symmetry %d\n" % fp_params["symmetry"]  # noqa: UP031
+            value = str(fp_params["symmetry"]).strip()
+            assert value in ("-1", "0", "1"), "'symmetry' should be -1, 0 or 1"
+            ret += f"symmetry {value}\n"
         elif key == "nbands":
             fp_params["nbands"] = int(fp_params["nbands"])
             assert fp_params["nbands"] > 0 and isinstance(fp_params["nbands"], int), (
@@ -131,15 +130,24 @@ def make_abacus_scf_input(fp_params, extra_file_path=""):
             ), "'nspin' can anly take 1, 2 or 4"
             ret += "nspin %d\n" % fp_params["nspin"]  # noqa: UP031
         elif key == "ks_solver":
-            assert fp_params["ks_solver"] in [
+            # https://abacus.deepmodeling.com/en/latest/advanced/input_files/input-main.html#ks-solver
+            solvers = (
                 "cg",
                 "dav",
+                "bpcg",
+                "dav_subspace",
+                "lobpcg",
                 "lapack",
                 "genelpa",
-                "hpseps",
+                "elpa",
                 "scalapack_gvx",
-            ], (
-                "'ks_sover' should in 'cgx', 'dav', 'lapack', 'genelpa', 'hpseps', 'scalapack_gvx'."
+                "cusolver",
+                "cusolvermp",
+                "pexsi",
+                "hpseps",  # Retain compatibility with older ABACUS versions.
+            )
+            assert fp_params["ks_solver"] in solvers, (
+                f"'ks_solver' should be one of {', '.join(solvers)}."
             )
             ret += "ks_solver {}\n".format(fp_params["ks_solver"])
         elif key == "smearing_method":
@@ -151,8 +159,9 @@ def make_abacus_scf_input(fp_params, extra_file_path=""):
                 "mp",
                 "mp2",
                 "mv",
+                "cold",
             ], (
-                "'smearing_method' should in 'gauss', 'gaussian', 'fd', 'fixed', 'mp', 'mp2', 'mv'. "
+                "'smearing_method' should be one of 'gauss', 'gaussian', 'fd', 'fixed', 'mp', 'mp2', 'mv', 'cold'."
             )
             ret += "smearing_method {}\n".format(fp_params["smearing_method"])
         elif key == "smearing_sigma":
