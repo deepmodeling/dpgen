@@ -81,7 +81,9 @@ cal_stress 1
     def test_invalid_input_parameters(self):
         cases = (
             ("ks_solver", "cusovler", AssertionError),
-            ("symmetry", 2, AssertionError),
+            ("symmetry", 2, ValueError),
+            ("symmetry", 0.5, ValueError),
+            ("symmetry", "invalid", ValueError),
             ("kspacing", [0.2, 0.2], AssertionError),
             ("smearing_sigma", -0.01, AssertionError),
             ("cal_force", 2, ValueError),
@@ -90,6 +92,20 @@ cal_stress 1
             with self.subTest(field=field, value=value):
                 with self.assertRaisesRegex(error, field):
                     make_abacus_scf_input({field: value})
+
+    def test_symmetry_values(self):
+        cases = (
+            (-1, (-1, -1.0, "-1", " -1 ")),
+            (0, (0, 0.0, False, "0", "false", "F", "no", "n", " off ")),
+            (1, (1, 1.0, True, "1", "true", "T", "yes", "y", " ON ")),
+        )
+        for expected, values in cases:
+            for value in values:
+                with self.subTest(value=value, value_type=type(value).__name__):
+                    self.assertEqual(
+                        make_abacus_scf_input({"symmetry": value}),
+                        f"INPUT_PARAMETERS\ncalculation scf\nsymmetry {expected}\n",
+                    )
 
     def test_binary_string_values(self):
         cases = {
@@ -113,7 +129,7 @@ cal_stress 1
 
             for field, error in (
                 ("gamma_only", ValueError),
-                ("symmetry", AssertionError),
+                ("symmetry", ValueError),
             ):
                 with self.subTest(field=field):
                     with self.assertRaisesRegex(error, field):

@@ -112,8 +112,16 @@ def make_abacus_scf_input(fp_params, extra_file_path=""):
             )
             ret += "mixing_beta {:f}\n".format(fp_params["mixing_beta"])
         elif key == "symmetry":
-            value = str(fp_params["symmetry"]).strip()
-            assert value in ("-1", "0", "1"), "'symmetry' should be -1, 0 or 1"
+            value = fp_params["symmetry"]
+            if isinstance(value, str):
+                value = value.strip()
+            if value in (-1, "-1"):
+                value = -1
+            else:
+                try:
+                    value = _parse_abacus_binary(value, "symmetry")
+                except ValueError:
+                    raise ValueError("'symmetry' should be -1, 0 or 1") from None
             ret += f"symmetry {value}\n"
         elif key == "nbands":
             fp_params["nbands"] = int(fp_params["nbands"])
