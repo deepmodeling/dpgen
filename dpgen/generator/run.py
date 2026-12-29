@@ -29,6 +29,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 import dpdata
+import h5py
 import numpy as np
 import scipy.constants as pc
 from numpy.linalg import norm
@@ -110,6 +111,7 @@ from .arginfo import run_jdata_arginfo
 
 template_name = "template"
 train_name = "00.train"
+mixed_fp_data_name = "data.mixed"
 train_task_fmt = "%03d"
 train_tmpl_path = os.path.join(template_name, train_name)
 default_train_input_file = "input.json"
@@ -1150,6 +1152,38 @@ def _prepare_training_input(
             )
 
 
+def _is_mixed_training_system(system):
+    filename, separator, group = system.partition("#")
+    if separator:
+        with h5py.File(filename, "r") as h5:
+            system_group = h5[group or "/"]
+            return any(
+                name.startswith("set.") and "real_atom_types.npy" in system_group[name]
+                for name in system_group
+            )
+    return any(Path(filename).glob("set.*/real_atom_types.npy"))
+
+
+def _stage_mixed_fp_system(source, target, type_map):
+    """Add mixed-type metadata while sharing the original FP frame arrays."""
+    source = Path(source).resolve()
+    target.mkdir(parents=True)
+    atom_types = np.loadtxt(source / "type.raw", dtype=int, ndmin=1)
+    atom_names = (source / "type_map.raw").read_text().split()
+    real_types = np.array([type_map.index(atom_names[ii]) for ii in atom_types])
+    np.savetxt(target / "type.raw", np.zeros_like(atom_types), fmt="%d")
+    (target / "type_map.raw").write_text("\n".join(type_map) + "\n")
+    if (source / "nopbc").is_file():
+        (target / "nopbc").touch()
+    for source_set in sorted(source.glob("set.*")):
+        target_set = target / source_set.name
+        target_set.mkdir()
+        for array in source_set.glob("*.npy"):
+            (target_set / array.name).symlink_to(array)
+        nframes = np.load(source_set / "coord.npy", mmap_mode="r").shape[0]
+        np.save(target_set / "real_atom_types.npy", np.tile(real_types, (nframes, 1)))
+
+
 def make_train_dp(iter_index, jdata, mdata):
     # load json param
     # train_param = jdata['train_param']
@@ -1253,6 +1287,7 @@ def make_train_dp(iter_index, jdata, mdata):
 
     init_data_sys = []
     init_batch_size = []
+    init_system_paths = []
     if "init_batch_size" in jdata:
         init_batch_size_ = list(jdata["init_batch_size"])
         if len(init_data_sys_) > len(init_batch_size_):
@@ -1275,6 +1310,7 @@ def make_train_dp(iter_index, jdata, mdata):
     for ii, ss in zip(init_data_sys_, init_batch_size_):  # noqa: B905
         sys_paths = expand_sys_str(os.path.join(init_data_prefix, ii))
         for single_sys in sys_paths:
+            init_system_paths.append(single_sys)
             init_data_sys.append(
                 Path(
                     os.path.normpath(
@@ -1293,6 +1329,9 @@ def make_train_dp(iter_index, jdata, mdata):
                 number_old_frames += get_nframes(single_sys)
     old_range = None
     if iter_index > 0:
+        mixed_training = bool(init_system_paths) and all(
+            _is_mixed_training_system(system) for system in init_system_paths
+        )
         for ii in range(iter_index):
             if ii == iter_index - 1:
                 old_range = len(init_data_sys)
@@ -1323,11 +1362,13 @@ def make_train_dp(iter_index, jdata, mdata):
                     )
                     continue
                 for sys_single in sys_paths:
-                    init_data_sys.append(
-                        Path(
-                            os.path.normpath(os.path.join("../data.iters", sys_single))
-                        ).as_posix()
-                    )
+                    data_path = Path("data.iters", sys_single)
+                    if mixed_training and not _is_mixed_training_system(sys_single):
+                        data_path = Path(mixed_fp_data_name, sys_single)
+                        _stage_mixed_fp_system(
+                            sys_single, Path(work_path) / data_path, jdata["type_map"]
+                        )
+                    init_data_sys.append((Path("..") / data_path).as_posix())
                     batch_size = (
                         sys_batch_size[sys_idx]
                         if sys_idx < len(sys_batch_size)
@@ -1759,6 +1800,12 @@ def run_train_dp(iter_index, jdata, mdata):
         for ii in itertools.chain(init_data_sys, fp_data):
             sys_paths = expand_sys_str(ii)
             for single_sys in sys_paths:
+                if ii in fp_data:
+                    staged = Path(mixed_fp_data_name) / Path(single_sys).relative_to(
+                        "data.iters"
+                    )
+                    if staged.is_dir():
+                        single_sys = str(staged)
                 if "#" not in single_sys:
                     trans_comm_data += glob.glob(os.path.join(single_sys, "set.*"))
                     trans_comm_data += glob.glob(os.path.join(single_sys, "type*.raw"))
