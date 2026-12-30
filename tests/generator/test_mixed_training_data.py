@@ -59,21 +59,30 @@ class TestMixedTrainingData(unittest.TestCase):
                 "forces": np.arange(6.0).reshape(1, 2, 3) + 0.5,
             }
         )
-        for one_h5 in (False, True):
+        for one_h5, initial in ((False, "."), (True, "."), (True, "mixed.h5")):
             with (
-                self.subTest(one_h5=one_h5),
+                self.subTest(one_h5=one_h5, initial=initial),
                 tempfile.TemporaryDirectory() as tmpdir,
                 set_directory(Path(tmpdir)),
             ):
-                dpdata.MultiSystems(labeled, type_map=type_map).to_deepmd_npy_mixed(
-                    "initial"
-                )
+                if initial == ".":
+                    dpdata.MultiSystems(labeled, type_map=type_map).to_deepmd_npy_mixed(
+                        "initial"
+                    )
+                else:
+                    Path("initial").mkdir()
+                    labeled.to_deepmd_hdf5("initial/mixed.h5#/system")
+                    with h5py.File("initial/mixed.h5", "r+") as h5:
+                        system = h5["system"]
+                        system["type.raw"][:] = 0
+                        system["type_map.raw"][:] = np.array(type_map, dtype="S")
+                        system["set.000/real_atom_types.npy"] = [[1, 0]]
                 fp_path = Path("iter.000000/02.fp/data.000")
                 labeled.to_deepmd_npy(fp_path)
                 jdata = {
                     "numb_models": 1,
                     "init_data_prefix": "initial",
-                    "init_data_sys": ["."],
+                    "init_data_sys": [initial],
                     "fp_task_min": 1,
                     "model_devi_jobs": [{}],
                     "sys_configs": [[]],
@@ -95,20 +104,23 @@ class TestMixedTrainingData(unittest.TestCase):
                 self.assertEqual(len(training["systems"]), 2)
                 fp_system = training["systems"][1]
                 if one_h5:
-                    filename, group = fp_system.split("#")
-                    with h5py.File(task / filename, "r") as h5:
-                        # Older dpdata readers infer the map length from the zero placeholders.
-                        self.assertEqual(
-                            h5[group]["type_map.raw"].asstr()[:].tolist(), type_map
-                        )
-                        real_types = h5[group]["set.000/real_atom_types.npy"][:]
+                    for path in training["systems"]:
+                        filename, group = path.split("#")
+                        with h5py.File(task / filename, "r") as h5:
+                            # Older readers infer the map length from zero placeholders.
+                            self.assertEqual(
+                                h5[group]["type_map.raw"].asstr()[:].tolist(), type_map
+                            )
+                            np.testing.assert_array_equal(
+                                h5[group]["set.000/real_atom_types.npy"][:], [[1, 0]]
+                            )
                     fp_format = "deepmd/hdf5"
                 else:
                     real_types = np.load(
                         task / fp_system / "set.000/real_atom_types.npy"
                     )
+                    np.testing.assert_array_equal(real_types, [[1, 0]])
                     fp_format = "deepmd/npy"
-                np.testing.assert_array_equal(real_types, [[1, 0]])
                 staged = dpdata.LabeledSystem(str(task / fp_system), fmt=fp_format)
                 if not one_h5:
                     self.assertEqual(staged.get_atom_names(), type_map)

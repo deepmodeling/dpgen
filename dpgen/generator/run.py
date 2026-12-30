@@ -98,6 +98,7 @@ from dpgen.util import (
     expand_sys_str,
     extract_conditioning_arrays,
     has_conditioning,
+    is_mixed_hdf5_system,
     load_file,
     normalize,
     normalize_conditioning,
@@ -1156,11 +1157,7 @@ def _is_mixed_training_system(system):
     filename, separator, group = system.partition("#")
     if separator:
         with h5py.File(filename, "r") as h5:
-            system_group = h5[group or "/"]
-            return any(
-                name.startswith("set.") and "real_atom_types.npy" in system_group[name]
-                for name in system_group
-            )
+            return is_mixed_hdf5_system(h5[group or "/"])
     return any(Path(filename).glob("set.*/real_atom_types.npy"))
 
 
