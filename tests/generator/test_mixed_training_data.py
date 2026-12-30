@@ -2,16 +2,48 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import dpdata
 import h5py
 import numpy as np
 
 from dpgen.generator.run import make_train, run_train
-from dpgen.util import set_directory
+from dpgen.util import convert_training_data_to_hdf5, set_directory
 
 
 class TestMixedTrainingData(unittest.TestCase):
+    def test_hdf5_writer_omitting_real_atom_types(self):
+        # Emulate dpdata 0.2.23-0.2.25 even when running with a newer writer.
+        write = dpdata.LabeledSystem.to
+
+        def legacy_write(system, fmt, group):
+            write(system, fmt, group, set_size=1)
+            for name in ("set.000", "set.001"):
+                group[name].pop("real_atom_types.npy", None)
+
+        with tempfile.TemporaryDirectory() as tmpdir, set_directory(Path(tmpdir)):
+            frames = Path("mixed/set.000")
+            frames.mkdir(parents=True)
+            Path("mixed/type.raw").write_text("0\n0\n")
+            Path("mixed/type_map.raw").write_text("O\nH\n")
+            np.save(frames / "coord.npy", np.arange(12.0).reshape(2, 6))
+            np.save(frames / "box.npy", np.tile(np.eye(3).reshape(1, 9), (2, 1)))
+            np.save(frames / "energy.npy", [-1.0, -2.0])
+            np.save(frames / "real_atom_types.npy", [[1, 0], [0, 1]])
+            Path("input.json").write_text(
+                json.dumps({"training": {"systems": ["mixed"]}})
+            )
+            with patch.object(dpdata.LabeledSystem, "to", legacy_write):
+                convert_training_data_to_hdf5(["input.json"], "data.hdf5")
+            with h5py.File("data.hdf5", "r") as h5:
+                np.testing.assert_array_equal(
+                    h5["mixed/set.000/real_atom_types.npy"][:], [[1, 0]]
+                )
+                np.testing.assert_array_equal(
+                    h5["mixed/set.001/real_atom_types.npy"][:], [[0, 1]]
+                )
+
     def test_mixed_initial_data_and_standard_fp_data(self):
         # Deliberately use a different type order in the FP data.
         type_map = ["O", "H"]
@@ -65,6 +97,10 @@ class TestMixedTrainingData(unittest.TestCase):
                 if one_h5:
                     filename, group = fp_system.split("#")
                     with h5py.File(task / filename, "r") as h5:
+                        # Older dpdata readers infer the map length from the zero placeholders.
+                        self.assertEqual(
+                            h5[group]["type_map.raw"].asstr()[:].tolist(), type_map
+                        )
                         real_types = h5[group]["set.000/real_atom_types.npy"][:]
                     fp_format = "deepmd/hdf5"
                 else:
@@ -74,7 +110,8 @@ class TestMixedTrainingData(unittest.TestCase):
                     fp_format = "deepmd/npy"
                 np.testing.assert_array_equal(real_types, [[1, 0]])
                 staged = dpdata.LabeledSystem(str(task / fp_system), fmt=fp_format)
-                self.assertEqual(staged.get_atom_names(), type_map)
+                if not one_h5:
+                    self.assertEqual(staged.get_atom_names(), type_map)
                 for field in ("cells", "coords", "energies", "forces"):
                     np.testing.assert_array_equal(staged[field], labeled[field])
                 self.assertFalse((fp_path / "set.000/real_atom_types.npy").exists())

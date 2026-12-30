@@ -160,6 +160,18 @@ def convert_training_data_to_hdf5(input_files: list[str], h5_file: str):
                 group = f.create_group(str(pp))
                 s = dpdata.LabeledSystem(ii, fmt="deepmd/npy")
                 s.to("deepmd/hdf5", group)
+                # dpdata 0.2.23-0.2.25 omits mixed atom types when writing HDF5.
+                # The writer can split frames differently from the NumPy sets.
+                if "real_atom_types" not in s.data:
+                    continue
+                start = 0
+                sets = (name for name in group if name.startswith("set."))
+                for name in sorted(sets, key=lambda name: int(name[4:])):
+                    subset = group[name]
+                    end = start + len(subset["coord.npy"])
+                    if "real_atom_types.npy" not in subset:
+                        subset["real_atom_types.npy"] = s["real_atom_types"][start:end]
+                    start = end
 
 
 @contextmanager
