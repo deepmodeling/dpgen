@@ -100,6 +100,26 @@ def normalize(arginfo: Argument, data: dict, strict_check: bool = True) -> dict:
     return data
 
 
+def is_mixed_hdf5_system(group: h5py.Group) -> bool:
+    """Check for per-frame atom types in a DeePMD HDF5 system."""
+    return any(
+        name.startswith("set.") and "real_atom_types.npy" in group[name]
+        for name in group
+    )
+
+
+def _copy_hdf5_system(source: h5py.Group, target: h5py.Group) -> None:
+    if not is_mixed_hdf5_system(source):
+        dpdata.LabeledSystem(source, fmt="deepmd/hdf5").to("deepmd/hdf5", target)
+        return
+
+    # dpdata 0.2.23-0.2.25 drops real types and truncates the type map on read.
+    # Copy the sets and metadata together, excluding nested systems.
+    for name, item in source.items():
+        if isinstance(item, h5py.Dataset) or name.startswith("set."):
+            source.copy(name, target, expand_soft=True, expand_external=True)
+
+
 def convert_training_data_to_hdf5(input_files: list[str], h5_file: str):
     """Convert training data to HDF5 format and update the input files.
 
@@ -150,16 +170,27 @@ def convert_training_data_to_hdf5(input_files: list[str], h5_file: str):
     with h5py.File(h5_file, "w") as f:
         for ii in systems:
             if "#" in ii:
-                p1, p2 = ii.split("#")
-                p1 = os.path.normpath(os.path.relpath(p1, h5_dir))
-                group = f.create_group(str(p1) + p2)
-                s = dpdata.LabeledSystem(ii, fmt="deepmd/hdf5")
-                s.to("deepmd/hdf5", group)
+                filename, path = ii.split("#")
+                group = f.create_group(os.path.relpath(filename, h5_dir) + path)
+                with h5py.File(filename, "r") as source:
+                    _copy_hdf5_system(source[path or "/"], group)
             else:
                 pp = os.path.normpath(os.path.relpath(ii, h5_dir))
                 group = f.create_group(str(pp))
                 s = dpdata.LabeledSystem(ii, fmt="deepmd/npy")
                 s.to("deepmd/hdf5", group)
+                # dpdata 0.2.23-0.2.25 omits mixed atom types when writing HDF5.
+                # The writer can split frames differently from the NumPy sets.
+                if "real_atom_types" not in s.data:
+                    continue
+                start = 0
+                sets = (name for name in group if name.startswith("set."))
+                for name in sorted(sets, key=lambda name: int(name[4:])):
+                    subset = group[name]
+                    end = start + len(subset["coord.npy"])
+                    if "real_atom_types.npy" not in subset:
+                        subset["real_atom_types.npy"] = s["real_atom_types"][start:end]
+                    start = end
 
 
 @contextmanager
